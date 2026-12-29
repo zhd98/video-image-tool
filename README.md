@@ -1,190 +1,183 @@
-# FFmpeg 管理台
+# FFmpeg 管理台（video-image-tool）
 
-本地运行的 **PWA 媒体压缩管理台**：图片压缩、视频压缩、批量重命名。前端为原生 JS（零构建 PWA），后端为本地 Node 服务（只监听 `127.0.0.1`）。`ffmpeg`、`ffprobe`、ImageMagick、cwebp、pngquant 均由用户自行安装并在运行时自动识别，与前端解耦；`sharp` 作为 npm 内置图片后端随 `npm install` 安装。
+本地运行的 **零构建 PWA 媒体压缩与归档管理台**：集 **图片批量压缩、视频 GPU/CPU 压缩、常用媒体工具、批量重命名、日夜分时段后台调度** 于一体。
 
-支持 Windows / macOS / Linux。
+前端为原生 HTML/CSS/ES Modules（零构建 PWA），后端为本地 Node.js 服务（仅监听 `127.0.0.1`），所有外部引擎完全解耦，支持 **Windows / macOS / Linux**，面向手机拍照/录像、录屏与网页素材的本地高效省空间归档。
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+---
+
+## 核心特性
+
+- **开箱即用 & 绿色便携**：
+  - GitHub Releases 提供 Windows 绿色便携 ZIP（内置便携 `node.exe`、`sharp`、全部图片特种后端与可选 `ffmpeg`），新电脑解压双击即用。
+  - 启动自动在项目目录内生成带图标的 **`FFmpeg 管理台.lnk`**，双击静默启动后端并打开独立 PWA 窗口；**关闭所有窗口自动停止后端与压缩子进程**，窗口保持打开（含最小化）期间后台稳定运行。
+- **原生系统交互与外观定制**：
+  - 调用**系统原生文件夹与单/多文件选择器**（Windows 为现代资源管理器风格对话框，自动置顶前景；不可用时自动回退网页目录浏览器）。
+  - 右上角支持 **自动 / 浅色 / 深色** 主题切换与 **`Aa 字体` 本机已安装字体选择器**（实时预览、关键字搜索，自动置顶清晰中文字体，显著改善 Windows 显示效果）。
+- **图片压缩（多引擎 + 归档友好）**：
+  - 支持 `JPG / PNG / WebP / AVIF / JXL / GIF（含动图）/ HEIC / BMP / TIFF`，支持**源格式过滤**（例如仅扫描 `.png` 转 `.webp` 并跳过其他格式）。
+  - 支持 **压缩后变大则跳过**、**单图试压左右对比预览**、**目标体积（KB）二分质量搜索**、内置与自定义快捷预设。
+  - 内置高性能 `sharp (libvips)`，并解耦适配四大特种引擎：**`cjpegli`（Jpegli）**、**`cjxl`（JPEG XL）**、**`avifenc`（libavif）**、**`oxipng`**，以及 `cwebp`、`pngquant`、`ImageMagick`、`ffmpeg`。
+- **视频压缩（CPU + GPU 硬件加速真实探测）**：
+  - 自动探测并实测本机可用 GPU 硬件编码器：**NVIDIA NVENC**（`h264_nvenc`/`hevc_nvenc`/`av1_nvenc`）、**Intel QSV**、**AMD AMF**、**Apple VideoToolbox**，以及 CPU 软件编码（`libx264`/`libx265`/`libsvtav1`）。
+  - 支持**源格式过滤**、**MP4 / MKV / WebM** 容器输出、**保留多音轨与内嵌字幕**、**HDR 转 SDR**、**压缩后变大则跳过**、CRF 质量模式与目标体积（MB）码率控制。
+- **日夜分时段后台调度与队列稳定性**：
+  - 支持 **自动分时段（默认夜间 `23:00–07:00` 高强度、白天低打扰）**、始终低占用、均衡、全速 4 种策略；任务运行中每 30 秒自动检测时段并动态调整并发数、线程数与进程优先级（`PRIORITY_BELOW_NORMAL`）。
+  - 支持 **暂停 / 继续**、**失败/中断任务一键重试续传**（逐文件状态落盘）、**磁盘剩余空间预检**、**Screen Wake Lock 防息屏**、运行中关闭窗口二次确认与 PWA 桌面完成通知。
+- **媒体衍生工具（`#/tools`）**：
+  - 视频无损剪切 / 精准截取、批量提取音频（MP3 / AAC / FLAC / WAV / 原音轨拷贝）、视频转高质量 GIF / 动态 WebP / 截封面图、同编码视频无损合并（Concat）。
+- **批量重命名（预览 + 元数据变量 + 一键撤销）**：
+  - 支持模板、正则替换、大小写、前后缀与元数据变量（`{mtime_date}`、`{res}`、`{width}`、`{height}`、`{codec}`），两阶段临时改名防冲突并支持**一键撤销上次重命名**。
+
+---
 
 ## 快速开始
 
-### 方式一：新电脑绿色免安装版（推荐，直接从 GitHub Releases 下载 ZIP）
-1. 在 GitHub 仓库的 **Releases** 页面下载：
-   - **`ffmpeg-web-win64-full.zip`（全能版）**：自带便携 `node.exe`、`sharp`、全部图片特种后端（`cjpegli` / `cjxl` / `avifenc` / `oxipng` / `cwebp` / `pngquant`）以及 `ffmpeg` + `ffprobe`，**无需装 Node.js 或任何依赖**。
-   - **`ffmpeg-web-win64-lite.zip`（轻量图片版）**：自带便携 `node.exe`、`sharp` 和全部图片特种后端（不含 `ffmpeg`）。
-2. 解压到任意文件夹，双击 `start.bat`：
-   - 首次运行会自动按当前路径在项目目录内生成带图标的 **`FFmpeg 管理台.lnk`**，静默启动后端并打开独立 PWA 窗口；
-   - 以后直接双击目录内的 **`FFmpeg 管理台.lnk`** 即可；叉掉窗口后自动停止后端。
+### 方式一：Windows 绿色免安装版（推荐）
+
+1. 前往本仓库 [Releases](../../releases) 页面下载对应压缩包：
+   - **`ffmpeg-web-win64-full.zip`（全能版，推荐）**：内置便携 `runtime/node.exe`、`sharp`、全部图片特种后端（`oxipng` / `cjxl` / `cjpegli` / `avifenc` / `cwebp` / `pngquant`）以及 `ffmpeg` + `ffprobe`。**新电脑无需安装 Node.js 或任何依赖**。
+   - **`ffmpeg-web-win64-lite.zip`（轻量图片版）**：内置便携 `runtime/node.exe`、`sharp` 与全部图片特种后端（不含大体积 `ffmpeg`）。
+2. 解压到任意文件夹，双击 **`start.bat`**：
+   - 首次运行会自动按当前目录生成带图标的 **`FFmpeg 管理台.lnk`**，静默启动本地服务并打开独立 PWA 窗口；
+   - 之后直接双击目录内的 **`FFmpeg 管理台.lnk`** 启动即可。
 
 ### 方式二：源码运行（`git clone`）
-1. 安装 Node.js（>= 18，推荐 20/22）。
-2. 在本目录执行：
+
+1. 安装 Node.js（`>= 18`，推荐 20 / 22）。
+2. 克隆并安装依赖：
 
    ```bash
+   git clone https://github.com/zhd98/video-image-tool.git
+   cd video-image-tool
    npm install
-   # 可选（Windows）：一键从官方下载全部图片特种后端到 engines/win32/
+   ```
+
+3. （可选，Windows）一键从官方 Release 拉取外部引擎到 `engines/win32/`：
+
+   ```bash
+   # 仅拉取全部图片特种引擎（oxipng / cjxl / avifenc / cwebp / pngquant）
    npm run download:images
-   # 或连同 ffmpeg + ffprobe 一起下载：
+
+   # 拉取全部图片特种引擎 + ffmpeg / ffprobe
    npm run download:all
    ```
 
-   - Windows 双击 `start.bat`（会自动生成项目内 `FFmpeg 管理台.lnk` 图标并打开 PWA 窗口）；
-   - macOS / Linux 可运行 `sh start.sh` 或 `npm start`。
-   - 默认地址：<http://127.0.0.1:4780>（可用环境变量 `PORT` 或 `config/engines.json` 的 `port` 修改）。
-3. 也可在 GitHub 仓库的 **Actions → Build Windows Portable Release → Run workflow** 手动一键打包最新绿色版 ZIP 发布到 Releases（或推送 `v*` 标签自动触发）。
+   也可以先启动服务，再在界面 **「引擎与设置」** 中点击「一键拉取图片特种引擎」或各引擎卡片的 **「官方下载 ↗」**。
 
-> PWA 离线壳只缓存界面静态资源；压缩等所有操作都需要本地 Node 服务运行。
+4. 启动应用：
+   - **Windows**：双击 `start.bat`（会自动在项目根目录生成 `FFmpeg 管理台.lnk` 图标并打开独立 PWA 窗口）。
+   - **macOS / Linux**：运行 `sh start.sh` 或 `npm start`，浏览器访问 `http://127.0.0.1:4780`（可通过环境变量 `PORT` 或 `config/engines.json` 修改端口）。
 
-## 引擎解耦安装
+---
 
-引擎查找顺序：
+## 引擎解耦与识别规则
 
-1. 界面“引擎与设置”中指定的路径（可执行文件本身，或该程序所在文件夹）；
-2. 项目 `engines/<平台>/` 目录（`win32` / `darwin` / `linux`，也兼容直接放 `engines/` 根目录）；
+外部引擎与程序完全解耦，运行时按以下优先级自动识别：
+
+1. **「引擎与设置」** 页面中手动指定的路径（可执行文件或所在文件夹）；
+2. 项目目录 `engines/<平台>/`（`win32` / `darwin` / `linux`，兼容 `engines/` 根目录）；
 3. 系统 `PATH`。
 
-Windows 下可执行文件带 `.exe`；macOS / Linux 请确保二进制有可执行权限（`chmod +x ffmpeg ffprobe ...`）。
+`ffmpeg` 与 `ffprobe` 同目录自动互认，`cjxl` 与 `cjpegli` 同目录自动互认。
 
-| 引擎 | 是否必需 | 用途 | Windows 文件名 | 获取方式 |
-|---|---|---|---|---|
-| `ffmpeg` | 视频必需；图片可选 | 视频压缩；图片后端（JPEG/PNG/WebP） | `ffmpeg.exe` | 官方下载页 <https://ffmpeg.org/download.html> 或 Windows 构建 <https://github.com/BtbN/FFmpeg-Builds/releases> |
-| `ffprobe` | 推荐 | 读取视频时长/分辨率/帧率；与 ffmpeg 同目录会自动发现，缺失时回退用 ffmpeg 解析 | `ffprobe.exe` | 与 ffmpeg 同一压缩包 |
-| `sharp` | 内置 | 图片后端（JPEG/PNG/WebP/AVIF，全格式、批量最快） | — | `npm install` 自动安装，无需单独下载 |
-| `ImageMagick` | 可选 | 图片后端（`magick`，旧版 `convert` 也会尝试；格式多、较慢） | `magick.exe` | <https://imagemagick.org/script/download.php> |
-| `cwebp` | 可选 | 仅输出 WebP，压缩质量好 | `cwebp.exe` | <https://developers.google.com/speed/webp/download> |
-| `pngquant` | 可选 | 仅压缩 PNG（有损调色板量化），缩放时借助 ffmpeg | `pngquant.exe` | <https://pngquant.org/> |
+| 引擎 | 类型 | 用途与特点 | 获取方式 |
+|---|---|---|---|
+| `sharp` | npm 内置 | 图片主力后端（libvips）：JPG / PNG / WebP / AVIF / GIF（含动图）及 HEIC / TIFF 读取，批量最快 | 随 `npm install` 自动安装 |
+| `ffmpeg` / `ffprobe` | 视频必需 / 图片可选 | 视频 CPU 与 GPU（NVENC / QSV / AMF / VideoToolbox）转码、媒体工具、视频信息探测 | [FFmpeg 官方下载](https://ffmpeg.org/download.html) / [BtbN Windows 构建](https://github.com/BtbN/FFmpeg-Builds/releases) |
+| `cjpegli` | 特种图片后端 | Google Jpegli 编码器：100% 兼容 JPG，同画质体积小 20~35% | [libjxl Releases](https://github.com/libjxl/libjxl/releases) |
+| `cjxl` | 特种图片后端 | JPEG XL 归档格式：高压缩有损或无损重压原 JPG 省 ~20% 空间 | [libjxl Releases](https://github.com/libjxl/libjxl/releases) |
+| `avifenc` | 特种图片后端 | libavif 官方编码器：极致压缩率归档（体积显著小于 JPG / WebP） | [libavif Releases](https://github.com/AOMediaCodec/libavif/releases) |
+| `oxipng` | 特种图片后端 | Rust 多线程无损 PNG 深度优化器 | [oxipng Releases](https://github.com/shssoichiro/oxipng/releases) |
+| `cwebp` | 可选图片后端 | Google libwebp 专用编码器 | [WebP 官方下载](https://developers.google.com/speed/webp/download) |
+| `pngquant` | 可选图片后端 | PNG 有损调色板量化压缩 | [pngquant 官网](https://pngquant.org/) |
+| `ImageMagick` | 可选兜底后端 | 支持 200+ 冷门格式读写（HEIC / PSD / TIFF / BMP 等） | [ImageMagick 官方下载](https://imagemagick.org/script/download.php) |
 
-也可以直接安装到系统（示例）：
+> macOS / Linux 示例安装：
+> ```bash
+> # macOS (Homebrew)
+> brew install ffmpeg webp pngquant oxipng jpeg-xl libavif imagemagick
+>
+> # Debian / Ubuntu
+> sudo apt install ffmpeg webp pngquant imagemagick
+> ```
 
-```bash
-# macOS（Homebrew）
-brew install ffmpeg webp pngquant imagemagick
+---
 
-# Debian / Ubuntu
-sudo apt install ffmpeg webp pngquant imagemagick
+## 输出安全、回收目录与日志
 
-# Windows（包管理器，也可手动下载放到 engines/win32/）
-winget install Gyan.FFmpeg
-```
+- **先写临时文件再校验替换**：压缩产物统一先写入同目录 `.xxx.ffw-tmp-...` 临时文件（扫描时自动忽略 `.ffw-` 文件），校验非空且有效（视频会调用 `ffprobe` / `ffmpeg` 校验可解析）后才覆盖或删除原文件；开启「压缩后变大则跳过」时，若产物不小于原文件则直接保留原件。
+- **自动防自扫**：输出文件夹、回收目录、`data/` 会自动加入扫描排除列表。
+- **回收目录管理**：删除原文件可选 **移到回收目录**（`<回收目录>/<任务ID>/<相对路径>`，默认 `data/recycle`）；在「引擎与设置」可查看占用体积、直接打开目录或一键清空。
+- **运行日志（自动 10MB 轮转）**：
+  - 服务日志：`data/logs/server.log`
+  - 操作审计日志（JSONL）：`data/logs/operations.log`
+- **本地安全边界**：服务仅绑定 `127.0.0.1`，严格校验 `Host` 与 `Origin`（仅允许 `127.0.0.1` / `localhost` / `::1`），禁止局域网与跨站访问。
 
-把可执行文件放到 `engines/<平台>/` 后，在“引擎与设置”页点击“保存并重新检测”（或将程序加入 PATH 后重启服务），页面和顶部状态灯会显示识别结果、版本、路径与能力。
+---
 
-`config/engines.json` 示例（通常由界面自动维护，也可手改）：
+## GitHub Actions 自动打包便携版
 
-```json
-{
-  "port": 4780,
-  "engines": {
-    "ffmpeg": "",
-    "ffprobe": "",
-    "magick": "",
-    "cwebp": "",
-    "pngquant": ""
-  },
-  "recycleDir": ""
-}
-```
+仓库内置 [.github/workflows/release-portable.yml](./.github/workflows/release-portable.yml)，支持两种触发方式：
 
-`engines.*` 填可执行文件路径或程序所在文件夹；留空表示自动检测。`recycleDir` 留空时使用 `data/recycle`。
+1. **推送版本标签**：例如 `git tag v1.1.0 && git push origin v1.1.0`，自动在 `windows-latest` 上安装生产依赖、运行测试、拉取最新官方引擎并打包发布 `ffmpeg-web-win64-full.zip` 与 `ffmpeg-web-win64-lite.zip` 到 GitHub Releases。
+2. **手动触发**：在 GitHub 仓库的 **Actions → Build Windows Portable Release → Run workflow** 点击即可按指定标签名手动打包发布。
 
-## 图片后端与差异
-
-“图片压缩”页可选择后端（或自动）：
-
-| 后端 | 输出格式 | 无损支持 | 缩放 | 说明 |
-|---|---|---|---|---|
-| `sharp`（内置） | JPEG / PNG / WebP / AVIF | PNG / WebP / AVIF | 支持 | 批量最快，功能最完整 |
-| `cwebp`（外部 CLI） | WebP | WebP | 仅单边（同时填宽高时以宽度为准） | WebP 专用 |
-| `pngquant`（外部 CLI） | PNG | 不支持（有损调色板） | 需 ffmpeg 协助 | PNG 压缩效果强 |
-| `ImageMagick`（外部 CLI） | JPEG / PNG / WebP / AVIF（取决于安装） | PNG / WebP | 支持 | 格式多、速度较慢 |
-| `ffmpeg`（外部 CLI） | JPEG / PNG / WebP（不含 AVIF） | PNG / WebP | 支持 | 装一次图片视频通用，速度一般；PNG 仅无损 |
-
-自动选择顺序：`sharp → cwebp → pngquant → magick → ffmpeg`，取第一个可用且满足当前格式 / 无损 / 缩放条件的后端；扫描结果和任务详情会显示实际使用的后端。
-
-图片压缩选项：
-
-- 目标格式：保持原格式 / JPEG / PNG / WebP / AVIF；目标格式为 JPEG/PNG 时其后缀为 `.jpg` / `.png`。
-- 质量 1–100；无损模式（忽略质量；JPEG 不支持无损）；PNG 无损时忽略质量。
-- 最大宽度 / 最大高度（0 = 不限制，只缩小不放大，保持比例）。
-- 保留元数据（默认移除；EXIF 方向会先自动校正后再移除）。
-- 目标大小（KB）：填写后通过多次试编码二分搜索质量，尽量不超过目标；若最小质量仍超过目标则输出最小质量结果。无损模式与目标大小不能同时使用。
-- 最小文件大小过滤、递归子文件夹、并发数。
-
-## 视频压缩
-
-需要已检测到 `ffmpeg`，编码器可用性取决于 ffmpeg 的构建（`libx264` / `libx265` / `libsvtav1`）：
-
-- 输入：`mp4 / mkv / mov / avi / webm / m4v / ts / flv / wmv / mpg / mpeg / 3gp`；输出统一为 **MP4**（H.265 自动加 `hvc1` 标签；非 MP4 源文件名变为同名 `.mp4`）。
-- 质量模式：CRF 0–51（常用 18–28）+ 预设速度（AV1 会映射成对应档位）。
-- 目标大小（MB）：H.264 使用两遍编码；H.265 / AV1 使用单遍码率控制；音频码率计入预算；此模式下“复制原音频”不可用。
-- 缩放（最大宽高，只缩小不放大、对齐偶数）、帧率（0 = 保持）、音频（AAC 96–320 kbps / 复制原音频 / 移除）。
-- 每个视频编码完成后会用 ffprobe / ffmpeg 校验输出可识别为有效视频，校验通过才替换或删除原文件。
-
-## 输出与删除（图片 / 视频共用）
-
-- **原地覆盖（默认）**：先压缩到同目录临时文件（`.xxx.ffw-tmp-...`），成功并校验后替换原文件；默认永久删除原文件。
-- **输出到指定文件夹**：保持相对目录结构；原文件默认保留，可勾选“压缩成功后删除原文件”。
-- 删除方式：默认永久删除；可选 **移到回收目录**，原文件保存到 `<回收目录>/<任务ID>/<相对路径>`。回收目录可在“引擎与设置”修改，默认 `data/recycle`。
-- 输出命名模板（仅输出文件夹模式）：`{name}` 原名、`{ext}` 原后缀、`{index}` 序号、`{index:3}` 三位序号、`{date}` 日期、`{parent}` 上级目录名；输出后缀由目标格式决定。
-- 同一任务中输出路径冲突会标记该项失败；原地覆盖且格式变化时若目标已存在会自动追加 `-1`、`-2` 等。
-- 安全细节：原文件在压缩产物校验通过前不会被删除；取消任务或失败会自动清理临时文件（`.ffw-` 前缀文件在扫描时也会被忽略）；所有压缩/删除/回收/重命名操作记录到 `data/logs/operations.log`。
-
-## 批量重命名
-
-- 范围：文件夹 + 递归、全部文件 / 仅图片 / 仅视频 / 自定义后缀；按相对路径自然排序（`2.jpg` 在 `10.jpg` 之前）。
-- 规则流水线：`模板 → 查找替换（支持正则与 $1 引用、忽略大小写）→ 大小写转换 → 前后缀 → 清理非法字符 → 应用新扩展名`。
-- 模板变量：`{name}`、`{ext}`、`{index}`、`{index:3}`、`{date}`、`{parent}`，起始序号与步长可调。
-- 先预览（只读）：列出 旧路径 → 新路径、状态（将重命名 / 不变 / 冲突）与原因；冲突（多个文件同名、目标已存在且不属于本次重命名对象）未解决前禁止应用。
-- 应用采用两阶段临时改名，可处理互换/链式改名；失败会尽力回滚并报告。
-
-## 任务与实时进度
-
-- 任务按创建顺序串行执行；单个任务内部按“并发处理文件数”并行处理文件。
-- 任务页实时显示总进度、当前文件与进度、成功/失败数、体积变化；详情页显示逐文件结果（服务重启后保留最近 100 个任务汇总，逐文件明细不保留）。
-- 支持取消排队/运行中的任务（会终止当前子进程并清理临时文件，已完成的文件保持结果，未处理的保持原样）。
-- 服务端通过 SSE（`/api/events`）推送进度；浏览器自动重连。
+---
 
 ## 目录结构
 
-```
+```text
 ffmpeg-web/
-├─ server/                本地 Node 服务（零第三方依赖，仅用内置模块）
-│  ├─ index.js            HTTP 服务、API、SSE、静态托管
-│  ├─ engines.js          引擎探测与能力识别
-│  ├─ image.js            图片多后端适配与目标大小搜索
-│  ├─ video.js            视频探测、参数构建、两遍/单遍编码、进度解析
-│  ├─ jobs.js             任务队列、并发、取消、原地覆盖/回收/删除
-│  ├─ rename.js           重命名预览、冲突检测、两阶段应用
-│  ├─ scan.js             文件夹扫描与目录浏览
-│  ├─ naming.js           模板变量与文件名清理
+├─ .github/workflows/
+│  └─ release-portable.yml   GitHub Actions Windows 便携版自动打包与发布
+├─ server/                   本地 Node 服务（零 Web 框架依赖）
+│  ├─ index.js               HTTP 服务、REST API、SSE、生命周期管理、静态托管
+│  ├─ engines.js             外部引擎与 GPU 硬件编码器真实探测
+│  ├─ image.js               图片多后端适配、特种引擎、目标大小搜索与单图预览
+│  ├─ video.js               视频探测、CPU/GPU 参数构建、多容器与流映射
+│  ├─ jobs.js                串行队列、动态时段并发、暂停/重试、断点落盘、安全替换
+│  ├─ performance.js         日夜分时段调度与进程优先级控制
+│  ├─ tools.js               衍生工具（无损剪辑、提取音频、GIF/WebP/封面、无损合并）
+│  ├─ rename.js              批量重命名预览、元数据读取、两阶段改名与一键撤销
+│  ├─ scan.js                递归扫描、系统原生目录/文件选择器、磁盘统计、系统字体枚举
+│  ├─ naming.js              模板变量替换与跨平台文件名清理
 │  ├─ config.js / proc.js / util.js
-├─ web/                   PWA 前端（原生 JS ES Modules，无构建）
+├─ web/                      原生 ES Modules PWA 前端（无构建）
 │  ├─ index.html / styles.css / manifest.webmanifest / sw.js
-│  ├─ icons/              PWA 图标（脚本生成）
-│  └─ js/                 app / store / api / shared / folders / views/*
-├─ engines/               外部引擎放置目录（win32 / darwin / linux）
-├─ config/engines.json    引擎路径、端口、回收目录（运行时生成）
-├─ data/                  日志、回收目录、任务历史（运行时生成）
-├─ scripts/make-icons.js  重新生成 PWA 图标（npm run icons）
-├─ start.bat / start.sh   便捷启动脚本
+│  ├─ icons/                 PWA 图标与 Windows app.ico
+│  └─ js/                    app / store / api / dom / shared / folders / views/*
+├─ scripts/
+│  ├─ make-icons.js          生成 PNG 与 Windows .ico 图标
+│  ├─ create-shortcut.js     在项目根目录生成 FFmpeg 管理台.lnk
+│  └─ download-engines.js    Windows 官方引擎一键下载解压脚本
+├─ tests/
+│  └─ core.test.js           Node 原生 node:test 单元测试
+├─ engines/                  外部引擎放置目录（win32 / darwin / linux）
+├─ start.bat / start-app.vbs / start.sh
+├─ LICENSE                   MIT 开源协议
 └─ package.json
 ```
 
-## 日志与排查
+---
 
-- 服务日志：`data/logs/server.log`
-- 操作日志（JSON Lines）：`data/logs/operations.log`（压缩、失败、删除/回收、重命名、任务创建/失败）
-- 顶部引擎状态灯：绿色为可用，灰色为未检测到；点击进入“引擎与设置”查看路径、版本、能力与报错。
-- 常见问题：
-  - **找不到 ffmpeg**：确认放入 `engines/<平台>/`、加入 PATH，或在“引擎与设置”中指定文件/文件夹并保存；Windows 注意需要 `ffmpeg.exe`。
-  - **端口被占用**：修改 `config/engines.json` 的 `port` 或设置环境变量 `PORT`。
-  - **sharp 不可用**：重新执行 `npm install`（需能下载对应平台预编译包）。
-  - **没有 AV1 选项 / 不可用**：需要 ffmpeg 构建包含 `libsvtav1`；H.264/H.265 同理需要 `libx264` / `libx265`。
-  - **pngquant 缩放报错**：安装 ffmpeg（pngquant 本身不缩放，由 ffmpeg 预处理）。
-  - **只监听本机**：服务绑定 `127.0.0.1`，并校验 Host / Origin，禁止局域网与跨站访问。
+## 测试与开发
 
-## 已知限制（v1）
+```bash
+# 运行核心单元测试（基于 Node 原生 node:test，零测试依赖）
+npm test
 
-- 视频输出统一 MP4，只映射第一条视频流与第一条音频流；不保留字幕、多音轨和其它数据流；HDR 元数据不处理。
-- 图片仅扫描 `jpg / jpeg / png / webp / avif`，不处理 GIF 等动图。
-- `sharp` 的文件缓存已关闭（保证 Windows 上原地替换/删除不被句柄占用影响），大批量场景仍足够快。
-- 任务历史重启后仅保留汇总（最近 100 条），逐文件明细不保留。
-- 服务只面向本机单用户使用，未提供多用户鉴权。
+# 重新生成 PWA 图标与 Windows app.ico
+npm run icons
+
+# 重新生成项目目录内 Windows 启动快捷方式
+npm run shortcut
+```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源，可自由使用、修改与分发。
