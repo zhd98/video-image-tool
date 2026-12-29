@@ -247,8 +247,7 @@ export async function pickNativeFolder({ initial = '', title = '选择文件夹'
   if (isWindows) {
     const safeTitle = String(title || '选择文件夹').replace(/'/g, "''");
     const safeInit = initDir.replace(/'/g, "''");
-    // Use standard WinForms OpenFileDialog in folder-selection mode to display
-    // the modern Windows Explorer dialog (with address bar and Quick Access).
+    // Use genuine FolderBrowserDialog (folder-only picker, never shows "Open File / No items match")
     const psScript = [
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
       'Add-Type -AssemblyName System.Windows.Forms',
@@ -262,18 +261,14 @@ export async function pickNativeFolder({ initial = '', title = '选择文件夹'
       '$owner.ShowInTaskbar = $false',
       '$owner.Show()',
       '$owner.Activate()',
-      '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
-      `$dlg.Title = '${safeTitle}'`,
-      '$dlg.ValidateNames = $false',
-      '$dlg.CheckFileExists = $false',
-      '$dlg.CheckPathExists = $true',
-      "$dlg.FileName = 'Folder Selection.'",
-      "$dlg.Filter = 'Folders|*.this_extension_does_not_exist'",
-      safeInit ? `$dlg.InitialDirectory = '${safeInit}'` : '',
+      '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+      `$dlg.Description = '${safeTitle}'`,
+      '$dlg.ShowNewFolderButton = $true',
+      safeInit ? `$dlg.SelectedPath = '${safeInit}'` : '',
       '$res = $dlg.ShowDialog($owner)',
       '$owner.Close()',
       '$owner.Dispose()',
-      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output ([System.IO.Path]::GetDirectoryName($dlg.FileName)) }',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
     ]
       .filter(Boolean)
       .join('; ');
