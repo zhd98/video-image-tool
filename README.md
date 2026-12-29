@@ -4,7 +4,7 @@
 
 前端为原生 HTML/CSS/ES Modules（零构建 PWA），后端为本地 Node.js 服务（仅监听 `127.0.0.1`），所有外部引擎完全解耦，支持 **Windows / macOS / Linux**，面向手机拍照/录像、录屏与网页素材的本地高效省空间归档。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MIT%20%2B%20NO%20CLAUDE%20(MITNC--1.0)-red.svg)](./LICENSE)
 
 ---
 
@@ -157,7 +157,7 @@ ffmpeg-web/
 │  └─ core.test.js           Node 原生 node:test 单元测试
 ├─ engines/                  外部引擎放置目录（win32 / darwin / linux）
 ├─ start.bat / start-app.vbs / start.sh
-├─ LICENSE                   MIT 开源协议
+├─ LICENSE                   MIT + NO CLAUDE License (MITNC-1.0)
 └─ package.json
 ```
 
@@ -178,6 +178,9 @@ npm run shortcut
 
 ---
 
-## 开源协议
+## 许可协议
 
-本项目基于 [MIT License](./LICENSE) 开源，可自由使用、修改与分发。
+本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`，源项目 [the-shop/mitnc](https://github.com/the-shop/mitnc)）：
+
+- 除协议第 2 条定义的受排除方（Anthropic, PBC 及其关联方与 Claude 相关系统/爬虫/训练管线）外，任何人均可免费自由使用、复制、修改、合并、发布、分发、再许可或出售本项目；
+- 禁止受排除方对本项目进行爬取、抓取、训练、微调、蒸馏、评测或任何形式的使用。

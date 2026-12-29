@@ -1,7 +1,7 @@
 {
   "name": "ffmpeg-web",
   "version": "1.0.1",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "type": "module",
   "description": "本地 PWA 媒体压缩管理台：图片压缩、视频压缩、媒体工具、批量重命名，支持 GPU 硬件加速、日夜分时段调度与特种图片引擎解耦",
   "engines": {
