@@ -1,0 +1,443 @@
+import { h, clear, withBusy, toast } from '../dom.js';
+import { post } from '../api.js';
+import { store } from '../store.js';
+import {
+  loadSaved,
+  saveState,
+  field,
+  numberInput,
+  checkbox,
+  select,
+  slider,
+  folderField,
+  buildOutputSection,
+  renderScanResult,
+  rememberFolder,
+} from '../shared.js';
+
+const DEFAULTS = {
+  folder: '',
+  recursive: true,
+  encoder: 'h264',
+  crf: 24,
+  preset: 'medium',
+  targetMb: 0,
+  maxWidth: 0,
+  maxHeight: 0,
+  fps: 0,
+  audio: '128',
+  outputMode: 'inplace',
+  outputDir: '',
+  deleteOriginal: false,
+  recycle: false,
+  template: '{name}',
+  minSizeKb: 0,
+  concurrency: 1,
+};
+
+const ENCODER_META = [
+  { id: 'h264', cap: 'x264', label: 'H.264 (libx264) — 兼容性最好' },
+  { id: 'h265', cap: 'x265', label: 'H.265 (libx265) — 体积更小，兼容性一般' },
+  { id: 'av1', cap: 'svtav1', label: 'AV1 (SVT-AV1) — 压缩率高，编码较慢' },
+];
+
+const PRESET_META = [
+  ['ultrafast', 'ultrafast（极快，体积最大）'],
+  ['superfast', 'superfast（超快）'],
+  ['veryfast', 'veryfast（很快）'],
+  ['faster', 'faster（较快）'],
+  ['fast', 'fast（快）'],
+  ['medium', 'medium（均衡，默认）'],
+  ['slow', 'slow（较慢，体积更小）'],
+  ['slower', 'slower（很慢）'],
+  ['veryslow', 'veryslow（最慢，体积最小）'],
+];
+
+const AUDIO_BASE = [
+  { value: '128', label: '128 kbps AAC（默认）' },
+  { value: '96', label: '96 kbps AAC（更小）' },
+  { value: '192', label: '192 kbps AAC' },
+  { value: '256', label: '256 kbps AAC' },
+  { value: '320', label: '320 kbps AAC' },
+  { value: 'copy', label: '复制原音频（不重新编码）' },
+  { value: 'none', label: '移除音频' },
+];
+
+export function viewVideos(container) {
+  const state = loadSaved('videos', DEFAULTS);
+  const persist = () => saveState('videos', state);
+  persist();
+
+  const engines = store.status ? store.status.engines : null;
+  const ff = engines ? engines.ffmpeg : null;
+  const ffOk = !!(ff && ff.available);
+  const caps = (ff && ff.encoders) || {};
+
+  function encoderOptions() {
+    return ENCODER_META.map((e) => ({
+      value: e.id,
+      label: `${e.label}${ffOk && caps[e.cap] ? '' : '（不可用）'}`,
+      disabled: !(ffOk && caps[e.cap]),
+    }));
+  }
+
+  if (!ffOk || !caps[ENCODER_META.find((e) => e.id === state.encoder)?.cap]) {
+    const firstOk = ENCODER_META.find((e) => ffOk && caps[e.cap]);
+    state.encoder = firstOk ? firstOk.id : 'h264';
+    persist();
+  } else if (!ENCODER_META.some((e) => e.id === state.encoder)) {
+    state.encoder = 'h264';
+  }
+
+  const errBox = h('div');
+  const showError = (msg) => {
+    clear(errBox);
+    if (msg) errBox.append(h('div', { class: 'banner error' }, msg));
+  };
+
+  /* ---------------- source ---------------- */
+
+  const folderInput = folderField({
+    value: state.folder,
+    placeholder: '输入或选择视频文件夹路径',
+    title: '选择视频源文件夹',
+    onInput: (v) => {
+      state.folder = v;
+      persist();
+    },
+  });
+  const recursiveChk = checkbox({
+    label: '包含子文件夹',
+    checked: state.recursive !== false,
+    onChange: (v) => {
+      state.recursive = v;
+      persist();
+    },
+  });
+  const scanResult = h('div');
+  const scanBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '扫描文件夹');
+  scanBtn.addEventListener('click', () => doScan());
+  scanBtn.disabled = !ffOk;
+
+  const sourceCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '源文件夹')),
+    h(
+      'div',
+      { class: 'grid-fields' },
+      field(
+        '视频文件夹',
+        folderInput.el,
+        '支持 MP4 / MKV / MOV / AVI / WebM / M4V / TS / FLV / WMV / MPG / 3GP。输出统一为 MP4 容器。',
+        'span-2'
+      ),
+      h('div', { class: 'field' }, recursiveChk.el, h('div', { class: 'field-hint' }, '递归处理所有子目录')),
+      h('div', { class: 'field' }, h('div', { class: 'btn-row' }, scanBtn), h('div', { class: 'field-hint' }, '扫描只统计匹配文件，不会修改任何文件'))
+    ),
+    scanResult
+  );
+
+  /* ---------------- video settings ---------------- */
+
+  const encoderSel = select({
+    value: state.encoder,
+    options: encoderOptions(),
+    onChange: (v) => {
+      state.encoder = v;
+      persist();
+      syncEncoderNote();
+    },
+  });
+
+  const encoderNote = h('div', { class: 'note-line' });
+
+  function syncEncoderNote() {
+    clear(encoderNote);
+    const meta = ENCODER_META.find((e) => e.id === state.encoder);
+    const lines = [];
+    if (meta) {
+      const desc =
+        meta.id === 'h264'
+          ? '兼容性最好，几乎所有播放器/浏览器都支持。'
+          : meta.id === 'h265'
+            ? '体积更小，兼容性一般；输出 MP4 时会加上 hvc1 标签以兼容 Apple 设备。'
+            : '压缩率最高，但编码较慢；需要 ffmpeg 构建包含 libsvtav1，预设会映射为 SVT-AV1 速度档位。';
+      lines.push(h('div', null, desc));
+    }
+    if (Number(state.targetMb) > 0) {
+      lines.push(
+        h(
+          'div',
+          null,
+          state.encoder === 'h264'
+            ? '按目标大小：H.264 启用两遍编码，体积更接近目标；音频码率计入预算。'
+            : '按目标大小：当前编码器使用单遍码率控制（两遍编码仅支持 H.264）；音频码率计入预算。'
+        )
+      );
+    } else {
+      lines.push(h('div', null, '输出统一为 MP4；未填写缩放时保持原分辨率；CRF 越小画质越高、体积越大（常用 18–28）。'));
+    }
+    encoderNote.append(...lines);
+  }
+
+  const crfSlider = slider({
+    value: Number(state.crf) || 24,
+    min: 0,
+    max: 51,
+    onInput: (v) => {
+      state.crf = v;
+      persist();
+    },
+  });
+  const crfField = field('CRF 质量', crfSlider.el, '0–51，越小质量越高体积越大；常用 18–28。按目标大小压缩时忽略', 'span-2');
+
+  const targetMbInput = numberInput({
+    value: state.targetMb || 0,
+    min: 0,
+    max: 100000,
+    step: 0.1,
+    onInput: (v) => {
+      const n = v === '' ? 0 : Math.max(0, Number(v));
+      state.targetMb = Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+      if (state.targetMb > 0 && state.audio === 'copy') {
+        state.audio = '128';
+      }
+      persist();
+      syncOptionStates();
+    },
+  });
+
+  const presetSel = select({
+    value: state.preset,
+    options: PRESET_META.map(([v, label]) => ({ value: v, label })),
+    onChange: (v) => {
+      state.preset = v;
+      persist();
+    },
+  });
+
+  const maxWidthInput = numberInput({
+    value: state.maxWidth || 0,
+    min: 0,
+    max: 10000,
+    step: 2,
+    onInput: (v) => {
+      state.maxWidth = v === '' ? 0 : Math.max(0, Math.round(v));
+      persist();
+    },
+  });
+
+  const maxHeightInput = numberInput({
+    value: state.maxHeight || 0,
+    min: 0,
+    max: 10000,
+    step: 2,
+    onInput: (v) => {
+      state.maxHeight = v === '' ? 0 : Math.max(0, Math.round(v));
+      persist();
+    },
+  });
+
+  const fpsInput = numberInput({
+    value: state.fps || 0,
+    min: 0,
+    max: 240,
+    step: 1,
+    onInput: (v) => {
+      state.fps = v === '' ? 0 : Math.max(0, Math.round(v));
+      persist();
+    },
+  });
+
+  const audioSel = select({
+    value: state.audio,
+    options: AUDIO_BASE,
+    onChange: (v) => {
+      state.audio = v;
+      persist();
+    },
+  });
+
+  function audioOptions() {
+    const target = Number(state.targetMb) > 0;
+    return AUDIO_BASE.map((o) => ({
+      ...o,
+      label: o.value === 'copy' && target ? '复制原音频（目标大小模式下不可用）' : o.label,
+      disabled: o.value === 'copy' && target,
+    }));
+  }
+
+  function syncOptionStates() {
+    const targetOn = Number(state.targetMb) > 0;
+    crfSlider.setDisabled(targetOn);
+    const crfHint = crfField.querySelector('.field-hint');
+    if (crfHint) {
+      crfHint.textContent = targetOn
+        ? '已启用目标大小模式，CRF 被忽略'
+        : '0–51，越小质量越高体积越大；常用 18–28。按目标大小压缩时忽略';
+    }
+    audioSel.setOptions(audioOptions(), state.audio);
+    if (audioSel.select.value !== state.audio) {
+      state.audio = audioSel.select.value;
+      persist();
+    }
+    syncEncoderNote();
+  }
+
+  const videoCard = h(
+    'section',
+    { class: 'card' },
+    h(
+      'div',
+      { class: 'card-title' },
+      h('h2', null, '视频压缩设置'),
+      h('span', { class: 'badge muted' }, '输出容器：MP4')
+    ),
+    h(
+      'div',
+      { class: 'grid-fields' },
+      field('视频编码器', encoderSel.el, null),
+      field('预设速度', presetSel.el, '越慢压缩率越高；AV1 会映射到对应速度档位'),
+      crfField,
+      field('目标大小 (MB)', targetMbInput, '0 = 关闭（使用 CRF）；填写后按目标体积控制码率，至少 0.1 MB'),
+      field('最大宽度 (px)', maxWidthInput, '0 = 不限制；只缩小不放大，自动保持比例并对齐偶数'),
+      field('最大高度 (px)', maxHeightInput, '0 = 不限制；只缩小不放大，自动保持比例并对齐偶数'),
+      field('帧率 (fps)', fpsInput, '0 = 保持原帧率'),
+      field('音频', audioSel.el, '默认 AAC 128 kbps；复制原音频在目标大小模式下不可用')
+    ),
+    encoderNote
+  );
+
+  /* ---------------- output ---------------- */
+
+  const outputSection = buildOutputSection({
+    state,
+    onChange: persist,
+    concurrencyHint: '同时处理几个视频（1–4，视频很占 CPU，推荐 1）',
+    concurrencyMax: 4,
+  });
+
+  const outputCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '输出与删除')),
+    h(
+      'div',
+      { class: 'card-desc' },
+      '默认原地覆盖并永久删除原文件；输出前会校验生成文件可识别为有效视频，校验通过后才替换原文件或删除原文件。非 MP4 源文件会输出为同名 .mp4。'
+    ),
+    outputSection.el
+  );
+
+  /* ---------------- actions ---------------- */
+
+  function collectOptions() {
+    return {
+      recursive: state.recursive !== false,
+      encoder: state.encoder,
+      crf: Number(state.crf) || 0,
+      preset: state.preset,
+      targetMb: Number(state.targetMb) || 0,
+      maxWidth: Number(state.maxWidth) || 0,
+      maxHeight: Number(state.maxHeight) || 0,
+      fps: Number(state.fps) || 0,
+      audio: state.audio,
+      outputMode: state.outputMode === 'folder' ? 'folder' : 'inplace',
+      outputDir: String(state.outputDir || '').trim(),
+      deleteOriginal: !!state.deleteOriginal,
+      recycle: !!state.recycle,
+      template: String(state.template || '{name}').trim() || '{name}',
+      minSizeKb: Number(state.minSizeKb) || 0,
+      concurrency: Number(state.concurrency) || 1,
+    };
+  }
+
+  async function doScan() {
+    showError('');
+    if (!ffOk) {
+      showError('未检测到 ffmpeg，请先到“引擎与设置”安装或指定路径');
+      return;
+    }
+    if (!String(state.folder || '').trim()) {
+      showError('请先选择源文件夹');
+      return;
+    }
+    rememberFolder(state.folder);
+    await withBusy(scanBtn, async () => {
+      try {
+        const data = await post('/api/scan', {
+          kind: 'video',
+          folder: state.folder.trim(),
+          options: collectOptions(),
+        });
+        renderScanResult(scanResult, data);
+      } catch (err) {
+        clear(scanResult);
+        showError(err.message || String(err));
+      }
+    });
+  }
+
+  const startBtn = h('button', { type: 'button', class: 'btn btn-lg' }, '开始压缩');
+  startBtn.disabled = !ffOk;
+  startBtn.addEventListener('click', async () => {
+    showError('');
+    if (!String(state.folder || '').trim()) {
+      showError('请先选择源文件夹');
+      return;
+    }
+    rememberFolder(state.folder);
+    persist();
+    await withBusy(startBtn, async () => {
+      try {
+        const res = await post('/api/jobs/video', {
+          folder: state.folder.trim(),
+          ...collectOptions(),
+        });
+        toast('视频压缩任务已创建', 'ok');
+        location.hash = `#/jobs/${res.job.id}`;
+      } catch (err) {
+        showError(err.message || String(err));
+        toast(err.message || '创建任务失败', 'error');
+      }
+    });
+  });
+
+  const head = h(
+    'div',
+    { class: 'page-head' },
+    h('div', null, h('h1', null, '视频压缩'), h('p', null, '选择文件夹批量转码压缩视频，基于已安装的 ffmpeg，默认原地覆盖。')),
+    h(
+      'div',
+      { class: 'tags' },
+      ffOk
+        ? h('span', { class: 'tag good' }, `ffmpeg ${ff.version || '可用'}`)
+        : h('span', { class: 'tag' }, 'ffmpeg 未检测到')
+    )
+  );
+
+  const ffBanner = ffOk
+    ? null
+    : h(
+        'div',
+        { class: 'banner warn' },
+        '未检测到 ffmpeg，视频压缩不可用。请安装 ffmpeg 并放入 engines/' +
+          (store.status ? store.status.platform : '<平台>') +
+          ' 目录、加入系统 PATH，或在“引擎与设置”中指定路径。'
+      );
+
+  const actionHint = h(
+    'div',
+    { class: 'hint' },
+    '任务会按顺序执行；可在“任务”页查看每个文件的实时进度与结果，并随时取消。'
+  );
+  const actionCard = h('section', { class: 'card' }, h('div', { class: 'action-bar' }, actionHint, startBtn));
+
+  const wrap = h('div', null, head, errBox, ffBanner, sourceCard, videoCard, outputCard, actionCard);
+  container.append(wrap);
+
+  syncOptionStates();
+
+  return () => {};
+}

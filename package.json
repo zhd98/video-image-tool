@@ -1,0 +1,17 @@
+{
+  "name": "ffmpeg-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "本地 PWA 媒体压缩管理台：图片压缩、视频压缩、批量重命名，引擎解耦，支持 Windows / macOS / Linux",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "icons": "node scripts/make-icons.js"
+  },
+  "dependencies": {
+    "sharp": "^0.34.0"
+  }
+}

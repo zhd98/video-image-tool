@@ -1,0 +1,475 @@
+import { h, clear, withBusy, toast, fmtBytes, statusBadge, statusLabel } from '../dom.js';
+import { post } from '../api.js';
+import {
+  loadSaved,
+  saveState,
+  field,
+  textInput,
+  numberInput,
+  checkbox,
+  select,
+  folderField,
+  rememberFolder,
+} from '../shared.js';
+
+const DEFAULTS = {
+  folder: '',
+  recursive: true,
+  kind: 'all',
+  customExts: '',
+  template: '{name}',
+  prefix: '',
+  suffix: '',
+  find: '',
+  replace: '',
+  useRegex: false,
+  ignoreCase: false,
+  caseMode: 'none',
+  newExt: '',
+  startIndex: 1,
+  step: 1,
+};
+
+export function viewRename(container) {
+  const state = loadSaved('rename', DEFAULTS);
+  const persist = () => saveState('rename', state);
+
+  let previewData = null;
+  let stale = false;
+
+  const errBox = h('div');
+  const showError = (msg) => {
+    clear(errBox);
+    if (msg) errBox.append(h('div', { class: 'banner error' }, msg));
+  };
+
+  const summaryBox = h('div');
+  const resultsBox = h('div');
+
+  const applyBtn = h('button', { type: 'button', class: 'btn' }, '应用重命名');
+  applyBtn.disabled = true;
+
+  function rulesChanged() {
+    persist();
+    if (previewData) {
+      stale = true;
+      applyBtn.disabled = true;
+      clear(summaryBox);
+      summaryBox.append(
+        h('div', { class: 'banner warn' }, '规则已修改，请重新点击“预览”确认结果后再应用。')
+      );
+    }
+  }
+
+  /* ---------------- scope ---------------- */
+
+  const folderInput = folderField({
+    value: state.folder,
+    placeholder: '输入或选择要重命名的文件夹路径',
+    title: '选择重命名文件夹',
+    onInput: (v) => {
+      state.folder = v;
+      rulesChanged();
+    },
+  });
+
+  const recursiveChk = checkbox({
+    label: '包含子文件夹',
+    checked: state.recursive !== false,
+    onChange: (v) => {
+      state.recursive = v;
+      rulesChanged();
+    },
+  });
+
+  const customInput = textInput({
+    value: state.customExts,
+    placeholder: '例如：jpg, png, webp',
+    onInput: (v) => {
+      state.customExts = v;
+      rulesChanged();
+    },
+  });
+
+  const kindSel = select({
+    value: state.kind,
+    options: [
+      { value: 'all', label: '全部文件' },
+      { value: 'image', label: '仅图片（jpg / jpeg / png / webp / avif）' },
+      { value: 'video', label: '仅视频（mp4 / mkv / mov / webm 等）' },
+      { value: 'custom', label: '自定义后缀' },
+    ],
+    onChange: (v) => {
+      state.kind = v;
+      customInput.disabled = v !== 'custom';
+      rulesChanged();
+    },
+  });
+
+  const scopeCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '重命名范围')),
+    h(
+      'div',
+      { class: 'grid-fields' },
+      field('文件夹', folderInput.el, '点击“选择”可以浏览目录；最近使用的路径可从输入框下拉查看', 'span-2'),
+      h('div', { class: 'field' }, recursiveChk.el),
+      field('文件类型', kindSel.el),
+      field('自定义后缀', customInput, '用逗号或空格分隔，不区分大小写')
+    ),
+    h(
+      'div',
+      { class: 'note-line' },
+      '文件按相对路径自然排序（例如 2.jpg 排在 10.jpg 之前）；序号 {index} 按这个顺序递增。仅处理文件，不重命名文件夹。'
+    )
+  );
+
+  /* ---------------- rules ---------------- */
+
+  const templateInput = textInput({
+    value: state.template || '{name}',
+    placeholder: '{name}',
+    onInput: (v) => {
+      state.template = v;
+      rulesChanged();
+    },
+  });
+  const prefixInput = textInput({
+    value: state.prefix,
+    placeholder: '可留空',
+    onInput: (v) => {
+      state.prefix = v;
+      rulesChanged();
+    },
+  });
+  const suffixInput = textInput({
+    value: state.suffix,
+    placeholder: '可留空',
+    onInput: (v) => {
+      state.suffix = v;
+      rulesChanged();
+    },
+  });
+  const findInput = textInput({
+    value: state.find,
+    placeholder: '要查找的文本或正则',
+    onInput: (v) => {
+      state.find = v;
+      rulesChanged();
+    },
+  });
+  const replaceInput = textInput({
+    value: state.replace,
+    placeholder: '替换为（正则模式支持 $1 等）',
+    onInput: (v) => {
+      state.replace = v;
+      rulesChanged();
+    },
+  });
+  const regexChk = checkbox({
+    label: '使用正则表达式',
+    checked: !!state.useRegex,
+    onChange: (v) => {
+      state.useRegex = v;
+      rulesChanged();
+    },
+  });
+  const ignoreCaseChk = checkbox({
+    label: '忽略大小写',
+    checked: !!state.ignoreCase,
+    onChange: (v) => {
+      state.ignoreCase = v;
+      rulesChanged();
+    },
+  });
+  const caseSel = select({
+    value: state.caseMode,
+    options: [
+      { value: 'none', label: '不转换' },
+      { value: 'lower', label: '转小写' },
+      { value: 'upper', label: '转大写' },
+    ],
+    onChange: (v) => {
+      state.caseMode = v;
+      rulesChanged();
+    },
+  });
+  const newExtInput = textInput({
+    value: state.newExt,
+    placeholder: '留空则保持原后缀',
+    onInput: (v) => {
+      state.newExt = v;
+      rulesChanged();
+    },
+  });
+  const startIndexInput = numberInput({
+    value: state.startIndex ?? 1,
+    min: 0,
+    max: 1000000,
+    step: 1,
+    onInput: (v) => {
+      state.startIndex = v === '' ? 1 : Math.max(0, Math.round(v));
+      rulesChanged();
+    },
+  });
+  const stepInput = numberInput({
+    value: state.step ?? 1,
+    min: 1,
+    max: 100000,
+    step: 1,
+    onInput: (v) => {
+      state.step = v === '' ? 1 : Math.max(1, Math.round(v));
+      rulesChanged();
+    },
+  });
+
+  const rulesCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '重命名规则')),
+    h(
+      'div',
+      { class: 'card-desc' },
+      '流水线顺序：模板 → 查找替换 → 大小写转换 → 前后缀；然后自动清理非法字符（< > : " / \\ | ? *），最后应用新扩展名。模板与前后缀作用于文件名主体，扩展名单独设置。'
+    ),
+    h(
+      'div',
+      { class: 'grid-fields' },
+      field(
+        '文件名模板',
+        templateInput,
+        h(
+          'div',
+          null,
+          '可用变量：',
+          h('code', null, '{name}'),
+          ' 原名 ',
+          h('code', null, '{ext}'),
+          ' 原后缀 ',
+          h('code', null, '{index}'),
+          ' 序号 ',
+          h('code', null, '{index:3}'),
+          ' 三位序号 ',
+          h('code', null, '{date}'),
+          ' 日期 ',
+          h('code', null, '{parent}'),
+          ' 上级目录名'
+        ),
+        'span-2'
+      ),
+      field('前缀', prefixInput, '加在文件名主体前'),
+      field('后缀', suffixInput, '加在文件名主体后（扩展名之前）'),
+      field('查找', findInput, '非正则模式按字面文本替换'),
+      field('替换为', replaceInput, null),
+      h(
+        'div',
+        { class: 'field' },
+        h('div', { class: 'btn-row' }, regexChk.el, ignoreCaseChk.el),
+        h('div', { class: 'field-hint' }, '正则模式查找与替换都按正则处理；替换支持 $1 等分组引用')
+      ),
+      field('大小写', caseSel.el),
+      field('新扩展名', newExtInput, '不带点，例如 jpg / webp；留空保持原后缀'),
+      field('起始序号', startIndexInput, '用于 {index}，默认 1'),
+      field('序号步长', stepInput, '默认 1')
+    )
+  );
+
+  /* ---------------- preview & apply ---------------- */
+
+  function collectOptions() {
+    return {
+      folder: String(state.folder || '').trim(),
+      recursive: state.recursive !== false,
+      kind: state.kind,
+      customExts: String(state.customExts || ''),
+      template: String(state.template || '{name}').trim() || '{name}',
+      prefix: String(state.prefix || ''),
+      suffix: String(state.suffix || ''),
+      find: String(state.find || ''),
+      replace: String(state.replace || ''),
+      useRegex: !!state.useRegex,
+      ignoreCase: !!state.ignoreCase,
+      caseMode: state.caseMode,
+      newExt: String(state.newExt || ''),
+      startIndex: Number(state.startIndex) || 0,
+      step: Number(state.step) || 1,
+    };
+  }
+
+  function renderPreview(data) {
+    clear(summaryBox);
+    clear(resultsBox);
+    const c = data.counts;
+    const badges = h(
+      'div',
+      { class: 'scan-line' },
+      h('strong', null, `共 ${c.total} 个文件`),
+      h('span', { class: 'badge ok' }, `将重命名 ${c.changed}`),
+      h('span', { class: 'badge muted' }, `不变 ${c.unchanged}`),
+      h('span', { class: `badge ${c.conflicts ? 'danger' : 'muted'}` }, `冲突 ${c.conflicts}`),
+      h('span', { class: `badge ${c.errors ? 'danger' : 'muted'}` }, `错误 ${c.errors}`)
+    );
+    summaryBox.append(h('div', { class: 'scan-result' }, badges));
+
+    if (c.conflicts || c.errors) {
+      summaryBox.append(
+        h('div', { class: 'banner error' }, '存在冲突或错误项（红色行），请根据“说明”调整规则后重新预览，冲突未解决前不能应用。')
+      );
+    }
+
+    if (data.items.length) {
+      const shown = data.items.slice(0, 500);
+      const rows = shown.map((it) =>
+        h(
+          'tr',
+          { class: it.status === 'conflict' || it.status === 'error' ? 'row-failed' : '' },
+          h('td', null, statusBadge(it.status)),
+          h('td', { class: 'path' }, it.relPath),
+          h('td', { class: 'path' }, it.status === 'unchanged' ? '（不变）' : it.newRelPath),
+          h('td', { class: 'err' }, it.reason || '')
+        )
+      );
+      resultsBox.append(
+        h(
+          'div',
+          { class: 'table-wrap', style: 'margin-top:12px' },
+          h(
+            'table',
+            { class: 'table' },
+            h(
+              'thead',
+              null,
+              h(
+                'tr',
+                null,
+                h('th', null, '状态'),
+                h('th', null, '原路径'),
+                h('th', null, '新路径'),
+                h('th', null, '说明')
+              )
+            ),
+            h('tbody', null, ...rows)
+          )
+        )
+      );
+      if (data.items.length > 500) {
+        resultsBox.append(
+          h('div', { class: 'note-line' }, `预览表格仅显示前 500 项，共 ${data.items.length} 项；应用时会处理全部匹配文件。`)
+        );
+      }
+    }
+
+    applyBtn.disabled = stale || c.conflicts > 0 || c.errors > 0 || c.changed === 0;
+  }
+
+  async function doPreview() {
+    showError('');
+    if (!String(state.folder || '').trim()) {
+      showError('请先选择要重命名的文件夹');
+      return;
+    }
+    rememberFolder(state.folder);
+    persist();
+    await withBusy(previewBtn, async () => {
+      try {
+        const data = await post('/api/rename/preview', collectOptions());
+        previewData = data;
+        stale = false;
+        renderPreview(data);
+        clear(errBox);
+      } catch (err) {
+        previewData = null;
+        applyBtn.disabled = true;
+        clear(summaryBox);
+        clear(resultsBox);
+        showError(err.message || String(err));
+      }
+    });
+  }
+
+  applyBtn.addEventListener('click', async () => {
+    showError('');
+    if (!previewData || stale) {
+      showError('请先预览并确认没有冲突');
+      return;
+    }
+    await withBusy(applyBtn, async () => {
+      try {
+        const res = await post('/api/rename/apply', collectOptions());
+        toast(
+          res.failedCount
+            ? `已重命名 ${res.renamedCount} 个文件，${res.failedCount} 个失败`
+            : `已重命名 ${res.renamedCount} 个文件`,
+          res.failedCount ? 'warn' : 'ok'
+        );
+        clear(summaryBox);
+        clear(resultsBox);
+        const lines = [
+          h(
+            'div',
+            { class: 'scan-line' },
+            h('strong', null, '重命名完成'),
+            h('span', { class: 'badge ok' }, `成功 ${res.renamedCount}`),
+            res.failedCount ? h('span', { class: 'badge danger' }, `失败 ${res.failedCount}`) : null
+          ),
+        ];
+        if (res.failed && res.failed.length) {
+          lines.push(
+            h(
+              'div',
+              { class: 'table-wrap', style: 'margin-top:12px' },
+              h(
+                'table',
+                { class: 'table' },
+                h('thead', null, h('tr', null, h('th', null, '原路径'), h('th', null, '目标路径'), h('th', null, '错误'))),
+                h(
+                  'tbody',
+                  null,
+                  ...res.failed.map((f) =>
+                    h('tr', { class: 'row-failed' }, h('td', { class: 'path' }, f.oldRel), h('td', { class: 'path' }, f.newRel), h('td', { class: 'err' }, f.error))
+                  )
+                )
+              )
+            )
+          );
+        }
+        summaryBox.append(h('div', { class: 'scan-result' }, ...lines));
+        previewData = null;
+        applyBtn.disabled = true;
+      } catch (err) {
+        showError(err.message || String(err));
+        toast(err.message || '重命名失败', 'error');
+      }
+    });
+  });
+
+  const previewBtn = h('button', { type: 'button', class: 'btn btn-outline' }, '预览重命名');
+  previewBtn.addEventListener('click', doPreview);
+
+  const actionCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '预览与执行')),
+    h(
+      'div',
+      { class: 'card-desc' },
+      '先预览再应用：预览只读取不修改文件；应用采用两阶段临时改名，可处理互换/链式改名并检测重名与目标已存在冲突。'
+    ),
+    h('div', { class: 'action-bar' }, h('div', { class: 'btn-row' }, previewBtn, applyBtn), h('div', { class: 'hint' }, '重命名操作会记录到 data/logs/operations.log')),
+    summaryBox,
+    resultsBox
+  );
+
+  const head = h(
+    'div',
+    { class: 'page-head' },
+    h('div', null, h('h1', null, '批量重命名'), h('p', null, '按模板与规则批量重命名文件夹内文件，支持预览、冲突检测与正则替换。'))
+  );
+
+  container.append(h('div', null, head, errBox, scopeCard, rulesCard, actionCard));
+
+  customInput.disabled = state.kind !== 'custom';
+
+  return () => {};
+}

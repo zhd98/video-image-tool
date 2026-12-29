@@ -1,0 +1,141 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const WEB_DIR = path.join(PROJECT_ROOT, 'web');
+export const ENGINES_DIR = path.join(PROJECT_ROOT, 'engines');
+export const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
+export const CONFIG_FILE = path.join(CONFIG_DIR, 'engines.json');
+export const DATA_DIR = path.join(PROJECT_ROOT, 'data');
+export const LOG_DIR = path.join(DATA_DIR, 'logs');
+export const DEFAULT_RECYCLE_DIR = path.join(DATA_DIR, 'recycle');
+export const JOBS_FILE = path.join(DATA_DIR, 'jobs.json');
+
+export const isWindows = process.platform === 'win32';
+export const isMac = process.platform === 'darwin';
+export const isLinux = process.platform === 'linux';
+export const caseInsensitiveFs = isWindows || isMac;
+
+export function pathKey(p) {
+  const resolved = path.resolve(p);
+  return caseInsensitiveFs ? resolved.toLowerCase() : resolved;
+}
+
+export function samePath(a, b) {
+  return pathKey(a) === pathKey(b);
+}
+
+export function randomToken(bytes = 5) {
+  return crypto.randomBytes(bytes).toString('hex');
+}
+
+export function todayStamp(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}${m}${day}`;
+}
+
+export async function ensureDir(dir) {
+  await fsp.mkdir(dir, { recursive: true });
+}
+
+export async function statSafe(p) {
+  try {
+    return await fsp.stat(p);
+  } catch {
+    return null;
+  }
+}
+
+export async function isDirectory(p) {
+  const st = await statSafe(p);
+  return !!st && st.isDirectory();
+}
+
+export async function isFile(p) {
+  const st = await statSafe(p);
+  return !!st && st.isFile();
+}
+
+export async function readJsonSafe(p, fallback) {
+  try {
+    const text = await fsp.readFile(p, 'utf8');
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
+export async function writeJsonAtomic(p, data) {
+  await ensureDir(path.dirname(p));
+  const tmp = `${p}.${randomToken()}.tmp`;
+  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  await fsp.writeFile(tmp, text, 'utf8');
+  await fsp.rename(tmp, p);
+}
+
+export function uniquePath(candidate) {
+  if (!fs.existsSync(candidate)) return candidate;
+  const dir = path.dirname(candidate);
+  const ext = path.extname(candidate);
+  const base = path.basename(candidate, ext);
+  for (let i = 1; i < 10000; i++) {
+    const next = path.join(dir, `${base}-${i}${ext}`);
+    if (!fs.existsSync(next)) return next;
+  }
+  return path.join(dir, `${base}-${randomToken(3)}${ext}`);
+}
+
+export function formatBytes(n) {
+  const num = Number(n) || 0;
+  if (num < 1024) return `${num} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = num;
+  let i = -1;
+  do {
+    v /= 1024;
+    i++;
+  } while (v >= 1024 && i < units.length - 1);
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${units[i]}`;
+}
+
+let logDirReady = false;
+
+async function ensureLogDir() {
+  if (!logDirReady) {
+    logDirReady = true;
+    await ensureDir(LOG_DIR).catch(() => {});
+  }
+}
+
+export function appendServerLog(line) {
+  const text = `[${new Date().toISOString()}] ${line}\n`;
+  ensureLogDir()
+    .then(() => fsp.appendFile(path.join(LOG_DIR, 'server.log'), text, 'utf8'))
+    .catch(() => {});
+}
+
+export function logOperation(obj) {
+  const entry = { time: new Date().toISOString(), ...obj };
+  ensureLogDir()
+    .then(() => fsp.appendFile(path.join(LOG_DIR, 'operations.log'), JSON.stringify(entry) + '\n', 'utf8'))
+    .catch(() => {});
+}
+
+export function errorMessage(err) {
+  if (!err) return '未知错误';
+  return typeof err === 'string' ? err : err.message || String(err);
+}
+
+export function tailText(text, maxLen = 300) {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const last = lines.slice(-2).join(' | ');
+  return last.length > maxLen ? last.slice(-maxLen) : last;
+}
