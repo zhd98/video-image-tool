@@ -254,9 +254,8 @@ export async function pickNativeFolder({ initial = '', title = '选择文件夹'
       return { ok: false, fallback: true, error: '未找到 scripts/pick-folder.ps1' };
     }
 
-    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', '-'], {
+    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
       timeoutMs: 120000,
-      stdinText: psScript,
       env: {
         FFW_PICK_TITLE: String(title || '选择文件夹'),
         FFW_PICK_INIT: initDir || '',

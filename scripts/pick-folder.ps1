@@ -77,8 +77,7 @@ public static class ModernFolderPicker {
                     Marshal.ReleaseComObject(item);
                 } catch {}
             }
-            IntPtr hwnd = GetForegroundWindow();
-            int hr = dialog.Show(hwnd);
+            int hr = dialog.Show(IntPtr.Zero);
             if (hr != 0) return "";
             IShellItem result;
             dialog.GetResult(out result);
