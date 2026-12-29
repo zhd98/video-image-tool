@@ -91,9 +91,11 @@ export function viewEngines(container) {
     mode: 'auto',
     nightStart: '23:00',
     nightEnd: '07:00',
-    dayConcurrency: 1,
-    nightConcurrency: 4,
-    dayThreads: 2,
+    dayCpuPct: 25,
+    nightCpuPct: 100,
+    dayConcurrency: 0,
+    nightConcurrency: 0,
+    dayThreads: 0,
     nightThreads: 0,
   };
   let draft = {
@@ -120,23 +122,27 @@ export function viewEngines(container) {
 
     const saveBtn = h('button', { type: 'button', class: 'btn' }, '保存并重新检测');
 
+    const hw = status.hardware || {};
     const infoCard = h(
       'section',
       { class: 'card' },
-      h('div', { class: 'card-title' }, h('h2', null, '运行环境与引擎说明')),
+      h('div', { class: 'card-title' }, h('h2', null, '运行环境与多核硬件信息')),
       h(
         'div',
         { class: 'grid-fields' },
         h(
           'div',
           { class: 'field span-2' },
-          h('div', { class: 'field-label' }, '系统'),
+          h('div', { class: 'field-label' }, '系统与多核硬件'),
           h(
             'div',
             { class: 'tags' },
             h('span', { class: 'tag' }, `${platformLabel} / ${status.arch}`),
+            hw.cpuThreads ? h('span', { class: 'tag good' }, `${hw.cpuThreads} 逻辑核心`) : null,
+            hw.totalMemGb ? h('span', { class: 'tag' }, `${hw.totalMemGb} GB 内存`) : null,
+            hw.uvThreadpoolSize ? h('span', { class: 'tag' }, `libuv 线程池 ${hw.uvThreadpoolSize}`) : null,
             h('span', { class: 'tag' }, `Node ${status.node}`),
-            h('span', { class: 'tag' }, `本地服务 ${location.origin}`)
+            hw.cpuModel ? h('span', { class: 'tag' }, hw.cpuModel) : null
           )
         ),
         h(
@@ -442,34 +448,52 @@ export function viewEngines(container) {
         draft.performance.nightEnd = v;
       },
     });
-    const dayConcInput = numberInput({
-      value: draft.performance.dayConcurrency,
-      min: 1,
-      max: 16,
+    const dayCpuPctInput = numberInput({
+      value: draft.performance.dayCpuPct ?? 25,
+      min: 10,
+      max: 100,
+      step: 5,
       onInput: (v) => {
-        draft.performance.dayConcurrency = v === '' ? 1 : v;
+        draft.performance.dayCpuPct = v === '' ? 25 : v;
+      },
+    });
+    const nightCpuPctInput = numberInput({
+      value: draft.performance.nightCpuPct ?? 100,
+      min: 10,
+      max: 100,
+      step: 5,
+      onInput: (v) => {
+        draft.performance.nightCpuPct = v === '' ? 100 : v;
+      },
+    });
+    const dayConcInput = numberInput({
+      value: draft.performance.dayConcurrency ?? 0,
+      min: 0,
+      max: 128,
+      onInput: (v) => {
+        draft.performance.dayConcurrency = v === '' ? 0 : v;
       },
     });
     const dayThreadsInput = numberInput({
-      value: draft.performance.dayThreads,
+      value: draft.performance.dayThreads ?? 0,
       min: 0,
-      max: 64,
+      max: 128,
       onInput: (v) => {
         draft.performance.dayThreads = v === '' ? 0 : v;
       },
     });
     const nightConcInput = numberInput({
-      value: draft.performance.nightConcurrency,
-      min: 1,
-      max: 16,
+      value: draft.performance.nightConcurrency ?? 0,
+      min: 0,
+      max: 128,
       onInput: (v) => {
-        draft.performance.nightConcurrency = v === '' ? 4 : v;
+        draft.performance.nightConcurrency = v === '' ? 0 : v;
       },
     });
     const nightThreadsInput = numberInput({
-      value: draft.performance.nightThreads,
+      value: draft.performance.nightThreads ?? 0,
       min: 0,
-      max: 64,
+      max: 128,
       onInput: (v) => {
         draft.performance.nightThreads = v === '' ? 0 : v;
       },
@@ -518,19 +542,30 @@ export function viewEngines(container) {
       h(
         'div',
         { class: 'card-title' },
-        h('h2', null, '后台运行、资源占用与 PWA 启动'),
+        h('h2', null, '多核调度、后台运行与 PWA 启动'),
         perfState.label ? h('span', { class: 'badge ok' }, `当前：${perfState.label}`) : null
       ),
+      perfState.imageSummary
+        ? h(
+            'div',
+            { class: 'tags', style: 'margin-bottom:12px' },
+            h('span', { class: 'tag good' }, `当前实时配比：${perfState.imageSummary}`),
+            perfState.videoSummary ? h('span', { class: 'tag good' }, perfState.videoSummary) : null,
+            h('span', { class: 'tag' }, '多图并发时自动将 libvips 设为单图 1 线程，避免多核线程争抢')
+          )
+        : null,
       h(
         'div',
         { class: 'grid-fields' },
-        field('调度策略', perfModeSel, '长耗时批量任务每 30 秒自动检测时段并动态升降并发与进程优先级；任务期间自动启用浏览器防息屏 WakeLock', 'span-2'),
+        field('调度策略', perfModeSel, '长耗时批量任务每 30 秒自动检测时段并动态升降并发与进程优先级；自动按本机逻辑核心数扩展（16/32/64 核均自动吃满）', 'span-2'),
         field('夜间高强度开始时间', nightStartInput, '24 小时制 HH:MM，例如 23:00'),
         field('夜间高强度结束时间', nightEndInput, '24 小时制 HH:MM，例如 07:00'),
-        field('白天/低打扰最大并发', dayConcInput, '1–16，建议 1（配合低进程优先级，不抢占前台）'),
-        field('白天/低打扰线程上限', dayThreadsInput, '传递给 ffmpeg/sharp 的线程数（0 = 自动，建议 1–2）'),
-        field('夜间/高强度最大并发', nightConcInput, '1–16，建议 2–4（视频）或 4–8（图片）'),
-        field('夜间/高强度线程上限', nightThreadsInput, '0 = 不限制（跑满 CPU）'),
+        field('白天目标 CPU 占比 (%)', dayCpuPctInput, '10–100，默认 25%（多核电脑白天也能稳步跑且不卡前台）'),
+        field('夜间目标 CPU 占比 (%)', nightCpuPctInput, '10–100，默认 100%（夜间跑满全部核心）'),
+        field('白天最大并发覆盖', dayConcInput, '0 = 自动按 CPU 核心数与任务类型最优分配（推荐）'),
+        field('白天每任务线程数覆盖', dayThreadsInput, '0 = 自动按 目标核心/并发数 精确分配，防止线程超发'),
+        field('夜间最大并发覆盖', nightConcInput, '0 = 自动（如 32 核图片自动 32 并发、CPU 视频自动 4 路×8 线程）'),
+        field('夜间每任务线程数覆盖', nightThreadsInput, '0 = 自动最优分配'),
         h(
           'div',
           { class: 'field span-2' },

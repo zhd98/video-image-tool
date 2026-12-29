@@ -39,7 +39,7 @@ const DEFAULTS = {
   recycle: false,
   template: '{name}',
   minSizeKb: 0,
-  concurrency: 1,
+  concurrency: 0,
   sourceFormats: [],
 };
 
@@ -520,8 +520,8 @@ export function viewVideos(container) {
   const outputSection = buildOutputSection({
     state,
     onChange: persist,
-    concurrencyHint: '同时处理几个视频（1–4，视频很占 CPU，推荐 1）',
-    concurrencyMax: 4,
+    concurrencyHint: '0 = 自动按多核 CPU 最优配比（例如 32 核夜间自动 4 路×8 线程，最高 16）',
+    concurrencyMax: 16,
   });
 
   const outputCard = h(
@@ -560,7 +560,7 @@ export function viewVideos(container) {
       recycle: !!state.recycle,
       template: String(state.template || '{name}').trim() || '{name}',
       minSizeKb: Number(state.minSizeKb) || 0,
-      concurrency: Number(state.concurrency) || 1,
+      concurrency: Number(state.concurrency) || 0,
       sourceFormats: Array.isArray(state.sourceFormats) ? state.sourceFormats : [],
     };
   }

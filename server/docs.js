@@ -3,10 +3,11 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { getEnginesState, getSharpModule } from './engines.js';
+import { getCpuThreads } from './performance.js';
 import { runProcess } from './proc.js';
 import { DOC_EXTS } from './scan.js';
 import { sanitizeName } from './naming.js';
-import { errorMessage, isWindows, logOperation, randomToken, statSafe, tailText, uniquePath } from './util.js';
+import { errorMessage, isWindows, logOperation, parallelMap, randomToken, statSafe, tailText, uniquePath } from './util.js';
 
 export { DOC_EXTS };
 
@@ -75,7 +76,7 @@ export function normalizeDocOptions(raw, enginesState) {
         ? input.template.trim().slice(0, 200)
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
-    concurrency: intIn(input.concurrency, 1, 8, 2),
+    concurrency: intIn(input.concurrency, 0, 32, 0),
     sourceFormats: Array.isArray(input.sourceFormats)
       ? [...new Set(input.sourceFormats.map((e) => String(e).toLowerCase().replace(/^\./, '')).filter((e) => DOC_EXTS.includes(e)))]
       : [],
@@ -120,50 +121,62 @@ export async function compressOfficeDoc({ input, output, options, job, policy })
   try {
     await unpackZip(input, workDir, job);
     const mediaDirs = ['ppt/media', 'word/media', 'xl/media'].map((rel) => path.join(workDir, ...rel.split('/')));
-    let imagesCompressed = 0;
-
+    const imageJobs = [];
     for (const mDir of mediaDirs) {
       const entries = await fsp.readdir(mDir, { withFileTypes: true }).catch(() => []);
       for (const ent of entries) {
-        if (job && job.cancelled) throw Object.assign(new Error('已取消'), { cancelled: true });
         if (!ent.isFile()) continue;
         const ext = path.extname(ent.name).slice(1).toLowerCase();
         if (!['jpg', 'jpeg', 'png'].includes(ext)) continue;
-
-        const imgPath = path.join(mDir, ent.name);
-        const origSt = await statSafe(imgPath);
-        if (!origSt || origSt.size < 8192) continue;
-
-        const tmpImg = `${imgPath}.ffw-tmp`;
-        try {
-          let img = sharp(imgPath, { failOn: 'none', animated: false }).autoOrient();
-          if (options.officeMaxDim > 0) {
-            img = img.resize({
-              width: options.officeMaxDim,
-              height: options.officeMaxDim,
-              fit: 'inside',
-              withoutEnlargement: true,
-            });
-          }
-          if (ext === 'jpg' || ext === 'jpeg') {
-            img = img.jpeg({ quality: options.officeQuality, mozjpeg: true, chromaSubsampling: '4:2:0' });
-          } else {
-            img = img.png({ compressionLevel: 9, palette: true, quality: options.officeQuality });
-          }
-          await img.toFile(tmpImg);
-          const newSt = await statSafe(tmpImg);
-          if (newSt && newSt.size > 0 && newSt.size < origSt.size) {
-            await fsp.rm(imgPath, { force: true });
-            await fsp.rename(tmpImg, imgPath);
-            imagesCompressed++;
-          } else {
-            await fsp.rm(tmpImg, { force: true }).catch(() => {});
-          }
-        } catch {
-          await fsp.rm(tmpImg, { force: true }).catch(() => {});
-        }
+        imageJobs.push({ imgPath: path.join(mDir, ent.name), ext });
       }
     }
+
+    const innerConc = Math.max(1, Math.min(32, (policy && policy.threadsPerWorker) || getCpuThreads()));
+    if (innerConc >= 4) {
+      try {
+        sharp.concurrency(1);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    let imagesCompressed = 0;
+    await parallelMap(imageJobs, innerConc, async ({ imgPath, ext }) => {
+      if (job && job.cancelled) return;
+      const origSt = await statSafe(imgPath);
+      if (!origSt || origSt.size < 8192) return;
+
+      const tmpImg = `${imgPath}.ffw-tmp`;
+      try {
+        let img = sharp(imgPath, { failOn: 'none', animated: false }).autoOrient();
+        if (options.officeMaxDim > 0) {
+          img = img.resize({
+            width: options.officeMaxDim,
+            height: options.officeMaxDim,
+            fit: 'inside',
+            withoutEnlargement: true,
+          });
+        }
+        if (ext === 'jpg' || ext === 'jpeg') {
+          img = img.jpeg({ quality: options.officeQuality, mozjpeg: true, chromaSubsampling: '4:2:0' });
+        } else {
+          img = img.png({ compressionLevel: 9, palette: true, quality: options.officeQuality });
+        }
+        await img.toFile(tmpImg);
+        const newSt = await statSafe(tmpImg);
+        if (newSt && newSt.size > 0 && newSt.size < origSt.size) {
+          await fsp.rm(imgPath, { force: true });
+          await fsp.rename(tmpImg, imgPath);
+          imagesCompressed++;
+        } else {
+          await fsp.rm(tmpImg, { force: true }).catch(() => {});
+        }
+      } catch {
+        await fsp.rm(tmpImg, { force: true }).catch(() => {});
+      }
+    });
+    if (job && job.cancelled) throw Object.assign(new Error('已取消'), { cancelled: true });
 
     await packZip(workDir, output, job);
     const outSt = await statSafe(output);
@@ -298,21 +311,29 @@ export async function toolImagesToPdf(body) {
   const outPath = uniquePath(path.join(outDir, `${rawName}.pdf`));
 
   const t0 = Date.now();
-  const pages = [];
-  for (const f of files) {
+  const conc = Math.max(1, Math.min(32, getCpuThreads()));
+  if (conc >= 4) {
+    try {
+      sharp.concurrency(1);
+    } catch {
+      /* ignore */
+    }
+  }
+  const encoded = await parallelMap(files, conc, async (f) => {
     const st = await statSafe(f);
-    if (!st || !st.isFile()) continue;
+    if (!st || !st.isFile()) return null;
     try {
       let img = sharp(f, { failOn: 'none', animated: false }).autoOrient().flatten({ background: '#ffffff' });
       if (maxDim > 0) {
         img = img.resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true });
       }
       const { data, info } = await img.jpeg({ quality, mozjpeg: true, chromaSubsampling: '4:2:0' }).toBuffer({ resolveWithObject: true });
-      pages.push({ jpeg: data, width: info.width, height: info.height });
+      return { jpeg: data, width: info.width, height: info.height };
     } catch (err) {
-      return { ok: false, error: `处理图片 ${path.basename(f)} 失败：${errorMessage(err)}` };
+      throw new Error(`处理图片 ${path.basename(f)} 失败：${errorMessage(err)}`);
     }
-  }
+  });
+  const pages = encoded.filter(Boolean);
   if (!pages.length) return { ok: false, error: '没有可合并的有效图片' };
 
   const pdfBuf = await buildPdfFromImages(pages);

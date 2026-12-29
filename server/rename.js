@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import { scanFolder, IMAGE_EXTS, VIDEO_EXTS } from './scan.js';
 import { applyTemplate, sanitizeName, sanitizeExt, escapeRegExp } from './naming.js';
 import { getEnginesState, getSharpModule } from './engines.js';
+import { getCpuThreads } from './performance.js';
 import { probeVideo } from './video.js';
 import {
   DATA_DIR,
@@ -11,6 +12,7 @@ import {
   errorMessage,
   isDirectory,
   logOperation,
+  parallelMap,
   randomToken,
   readJsonSafe,
   statSafe,
@@ -152,6 +154,16 @@ export async function buildRenamePlan(options) {
   const needMedia = /\{(width|height|res|codec)\}/i.test(options.template);
   const needMtime = /\{(mtime_date|exif_date)\}/i.test(options.template);
 
+  const metaList =
+    needMedia || needMtime
+      ? await parallelMap(files, Math.min(24, getCpuThreads()), (f) => {
+          const oldName = path.basename(f.absPath);
+          const dotIdx = oldName.lastIndexOf('.');
+          const origExt = dotIdx > 0 ? oldName.slice(dotIdx + 1) : '';
+          return extractMediaMeta(f.absPath, origExt, needMedia, needMtime);
+        })
+      : [];
+
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     const srcDir = path.dirname(f.absPath);
@@ -160,7 +172,7 @@ export async function buildRenamePlan(options) {
     const origExt = dotIdx > 0 ? oldName.slice(dotIdx + 1) : '';
     const baseName = dotIdx > 0 ? oldName.slice(0, dotIdx) : oldName;
 
-    const meta = needMedia || needMtime ? await extractMediaMeta(f.absPath, origExt, needMedia, needMtime) : {};
+    const meta = metaList[i] || {};
 
     const ctx = {
       name: baseName,

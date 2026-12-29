@@ -365,12 +365,12 @@ export function buildOutputSection({ state, onChange, concurrencyHint, concurren
   });
 
   const concurrencyInput = numberInput({
-    value: state.concurrency ?? 1,
-    min: 1,
+    value: state.concurrency ?? 0,
+    min: 0,
     max: concurrencyMax,
     step: 1,
     onInput: (v) => {
-      state.concurrency = v === '' ? 1 : Math.min(concurrencyMax, Math.max(1, Math.round(v)));
+      state.concurrency = v === '' ? 0 : Math.min(concurrencyMax, Math.max(0, Math.round(v)));
       persist();
     },
   });

@@ -2,7 +2,7 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { runProcess } from './proc.js';
-import { isWindows, isMac, statSafe } from './util.js';
+import { isWindows, isMac, statSafe, parallelMap } from './util.js';
 
 export const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff'];
 export const VIDEO_EXTS = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', '3gp'];
@@ -106,6 +106,8 @@ export async function scanFolder(opts) {
       unreadable++;
       return;
     }
+    const subDirs = [];
+    const fileCandidates = [];
     for (const ent of entries) {
       const name = ent.name;
       if (ent.isSymbolicLink()) continue;
@@ -115,7 +117,7 @@ export async function scanFolder(opts) {
         if (!recursive) continue;
         if (name === 'node_modules' || name === '.git') continue;
         if (isExcludedPath(full, excludeKeys)) continue;
-        await walk(full, [...relParts, name]);
+        subDirs.push({ full, nextRel: [...relParts, name] });
       } else if (ent.isFile()) {
         let ext = '';
         if (extensions !== null) {
@@ -125,17 +127,28 @@ export async function scanFolder(opts) {
         } else if (name.includes('.')) {
           ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
         }
-        const st = await statSafe(full);
-        if (!st || !st.isFile()) continue;
-        if (st.size < minBytes) continue;
+        fileCandidates.push({ name, full, ext });
+      }
+    }
+
+    if (fileCandidates.length) {
+      const stats = await parallelMap(fileCandidates, 32, (c) => statSafe(c.full));
+      for (let i = 0; i < fileCandidates.length; i++) {
+        const st = stats[i];
+        if (!st || !st.isFile() || st.size < minBytes) continue;
+        const c = fileCandidates[i];
         files.push({
-          relPath: [...relParts, name].join('/'),
-          absPath: full,
+          relPath: [...relParts, c.name].join('/'),
+          absPath: c.full,
           size: st.size,
-          ext,
+          ext: c.ext,
         });
         totalSize += st.size;
       }
+    }
+
+    for (const sub of subDirs) {
+      await walk(sub.full, sub.nextRel);
     }
   }
 
@@ -454,19 +467,24 @@ export async function getDirStats(dirPath) {
     } catch {
       return;
     }
+    const filePaths = [];
+    const subDirs = [];
     for (const ent of entries) {
       if (ent.isSymbolicLink()) continue;
       const full = path.join(d, ent.name);
-      if (ent.isDirectory()) {
-        await walk(full);
-      } else if (ent.isFile()) {
-        const st = await statSafe(full);
+      if (ent.isDirectory()) subDirs.push(full);
+      else if (ent.isFile()) filePaths.push(full);
+    }
+    if (filePaths.length) {
+      const stats = await parallelMap(filePaths, 32, (p) => statSafe(p));
+      for (const st of stats) {
         if (st) {
           files++;
           bytes += st.size;
         }
       }
     }
+    for (const sub of subDirs) await walk(sub);
   }
   await walk(root);
   return { path: root, files, bytes };

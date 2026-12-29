@@ -44,7 +44,7 @@ export function normalizeAudioOptions(raw, enginesState) {
         ? input.template.trim().slice(0, 200)
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
-    concurrency: intIn(input.concurrency, 1, 16, 4),
+    concurrency: intIn(input.concurrency, 0, 64, 0),
     sourceFormats: Array.isArray(input.sourceFormats)
       ? [...new Set(input.sourceFormats.map((e) => String(e).toLowerCase().replace(/^\./, '')).filter((e) => AUDIO_EXTS.includes(e)))]
       : [],

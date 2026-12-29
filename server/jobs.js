@@ -150,7 +150,21 @@ function emitJob(job, immediate = false) {
 }
 
 function emitItem(job, item) {
-  jobEvents.emit('item', { jobId: job.id, type: job.type, item: serializeItem(item) });
+  if (!job._pendingItems) job._pendingItems = new Map();
+  job._pendingItems.set(item.index, serializeItem(item));
+  if (job._itemTimer) return;
+  job._itemTimer = setTimeout(() => {
+    job._itemTimer = null;
+    if (!job._pendingItems || !job._pendingItems.size) return;
+    const batch = [...job._pendingItems.values()];
+    job._pendingItems.clear();
+    if (batch.length === 1) {
+      jobEvents.emit('item', { jobId: job.id, type: job.type, item: batch[0] });
+    } else {
+      jobEvents.emit('items', { jobId: job.id, type: job.type, items: batch });
+    }
+  }, 100);
+  if (job._itemTimer && typeof job._itemTimer.unref === 'function') job._itemTimer.unref();
 }
 
 let saveTimer = null;
@@ -1153,7 +1167,8 @@ export async function previewScan(body, config) {
 /* ------------------------------ execution ------------------------------ */
 
 async function runWorkers(job, processItem) {
-  const maxPossible = Math.max(1, Math.min(16, job.items.length));
+  const maxPossible = Math.max(1, Math.min(128, job.items.length));
+  const isGpu = !!(job.type === 'video' && job.encoderId && VIDEO_ENCODERS[job.encoderId] && VIDEO_ENCODERS[job.encoderId].gpu);
   let next = 0;
   let active = 0;
 
@@ -1175,7 +1190,12 @@ async function runWorkers(job, processItem) {
       }
       if (job.paused) return;
 
-      const policy = getEffectivePolicy(runtimeConfig, job.options.concurrency);
+      const policy = getEffectivePolicy(runtimeConfig, {
+        requestedConcurrency: job.options.concurrency,
+        taskType: job.type,
+        backendId: job.backendId || '',
+        isGpu,
+      });
       applyProcessPriority(process.pid, policy.priority);
       const limit = Math.max(1, Math.min(maxPossible, policy.concurrencyLimit || 1));
 

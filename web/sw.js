@@ -1,4 +1,4 @@
-const CACHE = 'ffw-shell-v6';
+const CACHE = 'ffw-shell-v7';
 
 const SHELL = [
   '/',

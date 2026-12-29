@@ -3,6 +3,7 @@ import os from 'node:os';
 import fsp from 'node:fs/promises';
 import { runProcess } from './proc.js';
 import { getSharpModule } from './engines.js';
+import { getCpuThreads } from './performance.js';
 import { extsForFormats, formatFromExt, canonicalExt } from './scan.js';
 import { randomToken, statSafe, tailText } from './util.js';
 
@@ -53,7 +54,7 @@ export function normalizeImageOptions(raw, enginesState) {
         ? input.template.trim().slice(0, 200)
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
-    concurrency: intIn(input.concurrency, 1, 16, 4),
+    concurrency: intIn(input.concurrency, 0, 128, 0),
     sourceFormats: Array.isArray(input.sourceFormats)
       ? [...new Set(input.sourceFormats.map((f) => String(f).toLowerCase()).filter((f) => ALL_IMAGE_FORMATS.includes(f)))]
       : [],
@@ -166,8 +167,10 @@ function getSharp() {
   if (sharp && !sharpCacheConfigured) {
     sharpCacheConfigured = true;
     try {
-      // Windows 上 sharp 的文件缓存会持有输入文件句柄，导致原地覆盖/删除/重命名失败
-      sharp.cache({ memory: 50, files: 0, items: 100 });
+      // Windows 上 sharp 的文件缓存会持有输入文件句柄，导致原地覆盖/删除/重命名失败；
+      // 内存缓存随逻辑核心数扩展以提升多核高并发吞吐
+      const memMb = Math.min(512, Math.max(64, getCpuThreads() * 16));
+      sharp.cache({ memory: memMb, files: 0, items: 256 });
     } catch {
       /* ignore */
     }
@@ -274,7 +277,11 @@ async function encodeMagick(ctx) {
   if (!engine.available) throw new Error('ImageMagick 不可用');
   const { input, output, targetFormat, quality, maxW, maxH, keepMetadata, lossless } = ctx;
 
-  const args = [input, '-auto-orient'];
+  const args = [];
+  if (ctx.policy && ctx.policy.threadsPerWorker > 0) {
+    args.push('-limit', 'thread', String(ctx.policy.threadsPerWorker));
+  }
+  args.push(input, '-auto-orient');
   if (!keepMetadata) args.push('-strip');
   if (maxW && maxH) args.push('-resize', `${maxW}x${maxH}>`);
   else if (maxW) args.push('-resize', `${maxW}x>`);
@@ -305,6 +312,7 @@ async function encodeCwebp(ctx) {
   const { input, output, quality, maxW, maxH, keepMetadata, lossless } = ctx;
 
   const args = ['-quiet'];
+  if (ctx.policy && ctx.policy.threadsPerWorker >= 2) args.push('-mt');
   if (lossless) args.push('-lossless', '-z', '9');
   else args.push('-q', String(quality), '-m', '4');
   if (maxW) args.push('-resize', String(maxW), '0');

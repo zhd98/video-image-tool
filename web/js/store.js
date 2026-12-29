@@ -122,6 +122,12 @@ function connectSse() {
     }
     if (data.type === 'item') {
       notify({ type: 'item', jobId: data.jobId, item: data.item });
+      return;
+    }
+    if (data.type === 'items' && Array.isArray(data.items)) {
+      for (const item of data.items) {
+        notify({ type: 'item', jobId: data.jobId, item });
+      }
     }
   };
   sse.onerror = () => {

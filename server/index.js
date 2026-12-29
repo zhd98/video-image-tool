@@ -1,3 +1,9 @@
+import os from 'node:os';
+if (!process.env.UV_THREADPOOL_SIZE) {
+  const cpus =
+    typeof os.availableParallelism === 'function' ? os.availableParallelism() : (os.cpus() || []).length || 4;
+  process.env.UV_THREADPOOL_SIZE = String(Math.min(64, Math.max(8, cpus)));
+}
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -7,7 +13,7 @@ import { detectEngines, getEnginesState } from './engines.js';
 import { listDirectory, pickNativeFolder, pickNativeFiles, openFolderInOs, getDirStats, listSystemFonts } from './scan.js';
 import { runProcess } from './proc.js';
 import * as jobs from './jobs.js';
-import { getEffectivePolicy } from './performance.js';
+import { getEffectivePolicy, getHardwareInfo } from './performance.js';
 import { previewSingleImage } from './image.js';
 import { normalizeRenameOptions, buildRenamePlan, applyRename, getLastRenameUndo, undoLastRename } from './rename.js';
 import { toolTrimVideo, toolExtractAudio, toolVideoToClip, toolConcatVideos } from './tools.js';
@@ -138,13 +144,17 @@ function readJsonBody(req) {
 
 async function statusPayload() {
   const state = getEnginesState();
+  const hardware = getHardwareInfo();
+  const imagePolicy = getEffectivePolicy(config, { taskType: 'image', backendId: 'sharp' });
+  const videoPolicy = getEffectivePolicy(config, { taskType: 'video' });
   return {
     ok: true,
     app: 'ffmpeg-web',
-    version: '1.0.0',
+    version: '1.1.0',
     platform: state.platform,
     arch: state.arch,
     node: state.node,
+    hardware,
     engines: state.engines,
     imageBackends: state.imageBackends,
     config: {
@@ -155,7 +165,11 @@ async function statusPayload() {
       performance: { ...config.performance },
       presets: Array.isArray(config.presets) ? config.presets : [],
     },
-    performanceState: getEffectivePolicy(config),
+    performanceState: {
+      ...imagePolicy,
+      imageSummary: `图片 ${imagePolicy.concurrencyLimit} 并发 × ${imagePolicy.sharpConcurrency} 线程`,
+      videoSummary: `视频 ${videoPolicy.concurrencyLimit} 并发 × ${videoPolicy.ffmpegThreads} 线程`,
+    },
     renameTokens: ['{name}', '{ext}', '{index}', '{index:3}', '{date}', '{mtime_date}', '{width}', '{height}', '{res}', '{codec}', '{parent}'],
   };
 }
@@ -241,6 +255,7 @@ function broadcast(payload) {
 jobs.jobEvents.on('jobs', (list) => broadcast({ type: 'jobs', jobs: list }));
 jobs.jobEvents.on('job', (summary) => broadcast({ type: 'job', job: summary }));
 jobs.jobEvents.on('item', (payload) => broadcast({ type: 'item', ...payload }));
+jobs.jobEvents.on('items', (payload) => broadcast({ type: 'items', ...payload }));
 
 function handleSse(req, res) {
   res.writeHead(200, {

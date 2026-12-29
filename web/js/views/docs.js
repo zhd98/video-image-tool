@@ -31,7 +31,7 @@ const DEFAULTS = {
   recycle: false,
   template: '{name}',
   minSizeKb: 0,
-  concurrency: 2,
+  concurrency: 0,
   sourceFormats: [],
 };
 
@@ -233,8 +233,8 @@ export function viewDocs(container) {
   const outputSection = buildOutputSection({
     state,
     onChange: persist,
-    concurrencyHint: '同时处理几个文档（1–8，推荐 2）',
-    concurrencyMax: 8,
+    concurrencyHint: '0 = 自动按多核 CPU 分配（Office 内部图片本身已多核并行）',
+    concurrencyMax: 32,
   });
   const outputCard = h('section', { class: 'card' }, h('div', { class: 'card-title' }, h('h2', null, '输出与删除')), outputSection.el);
 
@@ -251,7 +251,7 @@ export function viewDocs(container) {
       recycle: !!state.recycle,
       template: String(state.template || '{name}').trim() || '{name}',
       minSizeKb: Number(state.minSizeKb) || 0,
-      concurrency: Number(state.concurrency) || 2,
+      concurrency: Number(state.concurrency) || 0,
       sourceFormats: Array.isArray(state.sourceFormats) ? state.sourceFormats : [],
     };
   }

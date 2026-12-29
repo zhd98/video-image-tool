@@ -29,7 +29,7 @@ const DEFAULTS = {
   recycle: false,
   template: '{name}',
   minSizeKb: 0,
-  concurrency: 4,
+  concurrency: 0,
   sourceFormats: [],
 };
 
@@ -282,8 +282,8 @@ export function viewAudio(container) {
   const outputSection = buildOutputSection({
     state,
     onChange: persist,
-    concurrencyHint: '同时处理几个音频文件（1–16，推荐 4）',
-    concurrencyMax: 16,
+    concurrencyHint: '0 = 自动按 CPU 核心数满载（音频单路轻载，支持最高 64 并发）',
+    concurrencyMax: 64,
   });
 
   const outputCard = h(
@@ -307,7 +307,7 @@ export function viewAudio(container) {
       recycle: !!state.recycle,
       template: String(state.template || '{name}').trim() || '{name}',
       minSizeKb: Number(state.minSizeKb) || 0,
-      concurrency: Number(state.concurrency) || 4,
+      concurrency: Number(state.concurrency) || 0,
       sourceFormats: Array.isArray(state.sourceFormats) ? state.sourceFormats : [],
     };
   }

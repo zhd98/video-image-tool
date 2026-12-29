@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { applyTemplate, sanitizeName } from '../server/naming.js';
-import { isNightTime, getEffectivePolicy } from '../server/performance.js';
+import { isNightTime, getEffectivePolicy, getHardwareInfo } from '../server/performance.js';
+import { parallelMap } from '../server/util.js';
 import { scanFolder, getDirStats, getDiskFreeBytes, listSystemFonts } from '../server/scan.js';
 import { normalizeRenameOptions, buildRenamePlan, applyRename, undoLastRename } from '../server/rename.js';
 import { normalizeImageOptions } from '../server/image.js';
@@ -40,15 +41,33 @@ test('performance: overnight detection and policy switching', () => {
   assert.equal(isNightTime('23:00', '07:00', at0300), true);
   assert.equal(isNightTime('23:00', '07:00', at1400), false);
 
-  const dayPolicy = getEffectivePolicy(DEFAULT_CONFIG, 4, at1400);
+  const dayPolicy = getEffectivePolicy(DEFAULT_CONFIG, { taskType: 'image', backendId: 'sharp' }, at1400);
   assert.equal(dayPolicy.activeProfile, 'low');
   assert.equal(dayPolicy.priority, 'below_normal');
-  assert.equal(dayPolicy.concurrencyLimit, 1);
+  assert.ok(dayPolicy.concurrencyLimit >= 1);
 
-  const nightPolicy = getEffectivePolicy(DEFAULT_CONFIG, 2, at0300);
+  const nightPolicy = getEffectivePolicy(DEFAULT_CONFIG, { taskType: 'image', backendId: 'sharp' }, at0300);
   assert.equal(nightPolicy.activeProfile, 'high');
   assert.equal(nightPolicy.priority, 'normal');
-  assert.equal(nightPolicy.concurrencyLimit, 4);
+  assert.ok(nightPolicy.concurrencyLimit >= dayPolicy.concurrencyLimit);
+  if (nightPolicy.concurrencyLimit >= 4) {
+    assert.equal(nightPolicy.sharpConcurrency, 1, 'libvips should use 1 thread per image under high concurrency');
+  }
+
+  const hw = getHardwareInfo();
+  assert.ok(hw.cpuThreads >= 1);
+
+  const videoNight = getEffectivePolicy(DEFAULT_CONFIG, { taskType: 'video', isGpu: false }, at0300);
+  assert.ok(videoNight.concurrencyLimit * videoNight.ffmpegThreads <= hw.cpuThreads + videoNight.concurrencyLimit);
+});
+
+test('util: parallelMap preserves order with bounded concurrency', async () => {
+  const input = [1, 2, 3, 4, 5, 6, 7, 8];
+  const out = await parallelMap(input, 3, async (x) => {
+    await new Promise((r) => setTimeout(r, (9 - x) * 2));
+    return x * 10;
+  });
+  assert.deepEqual(out, [10, 20, 30, 40, 50, 60, 70, 80]);
 });
 
 test('scan: format filtering, natural sort, ignore .ffw- temp files, dir stats & disk space', async () => {

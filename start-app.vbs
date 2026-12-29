@@ -43,7 +43,7 @@ If Not fso.FolderExists(fso.BuildPath(rootDir, "node_modules")) Then
 End If
 
 If Not IsServerUp(url) Then
-  shell.Run "cmd /c " & nodeBin & " """ & fso.BuildPath(rootDir, "server\index.js") & """", 0, False
+  shell.Run "cmd /c set UV_THREADPOOL_SIZE=32 && " & nodeBin & " """ & fso.BuildPath(rootDir, "server\index.js") & """", 0, False
   started = False
   For i = 1 To 45
     WScript.Sleep 200

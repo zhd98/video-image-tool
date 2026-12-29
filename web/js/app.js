@@ -320,10 +320,11 @@ function renderHeader() {
   }
 
   const platform = PLATFORM_LABEL[store.status.platform] || store.status.platform;
+  const cores = store.status.hardware && store.status.hardware.cpuThreads ? ` · ${store.status.hardware.cpuThreads} 核` : '';
   const perfLabel = store.status.performanceState && store.status.performanceState.label
     ? ` · ${store.status.performanceState.label}`
     : '';
-  footerEl.textContent = `FFmpeg 管理台 v${store.status.version} · ${platform} · Node ${store.status.node}${perfLabel} · 仅监听本机 127.0.0.1`;
+  footerEl.textContent = `FFmpeg 管理台 v${store.status.version} · ${platform}${cores} · Node ${store.status.node}${perfLabel} · 仅监听本机 127.0.0.1`;
 }
 
 function parseRoute() {

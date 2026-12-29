@@ -4,12 +4,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { scanFolder, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, DOC_EXTS } from './scan.js';
 import { getSharpModule } from './engines.js';
+import { getCpuThreads } from './performance.js';
 import { getRecycleDir } from './config.js';
 import {
   DATA_DIR,
   errorMessage,
   isDirectory,
   logOperation,
+  parallelMap,
   pathKey,
   readJsonSafe,
   samePath,
@@ -176,6 +178,8 @@ export async function findDuplicates({ folder, recursive = true, mode = 'both', 
   const exactDupPaths = new Set();
   let reclaimableBytes = 0;
 
+  const cpuConc = Math.max(2, Math.min(32, getCpuThreads()));
+
   if (mode === 'exact' || mode === 'both') {
     const bySize = new Map();
     for (const f of scan.files) {
@@ -183,43 +187,50 @@ export async function findDuplicates({ folder, recursive = true, mode = 'both', 
       if (!bySize.has(f.size)) bySize.set(f.size, []);
       bySize.get(f.size).push(f);
     }
-    const byHash = new Map();
+    const candidates = [];
     for (const group of bySize.values()) {
-      if (group.length < 2) continue;
-      for (const f of group) {
-        try {
-          const h = await sha256File(f.absPath);
-          if (!byHash.has(h)) byHash.set(h, []);
-          byHash.get(h).push(f);
-        } catch {
-          /* ignore unreadable */
-        }
+      if (group.length >= 2) candidates.push(...group);
+    }
+    const hashedExact = await parallelMap(candidates, Math.min(16, cpuConc), async (f) => {
+      try {
+        return { f, hash: await sha256File(f.absPath) };
+      } catch {
+        return null;
       }
+    });
+    const byHash = new Map();
+    for (const entry of hashedExact) {
+      if (!entry) continue;
+      if (!byHash.has(entry.hash)) byHash.set(entry.hash, []);
+      byHash.get(entry.hash).push(entry.f);
     }
 
-    for (const [hash, files] of byHash.entries()) {
-      if (files.length < 2) continue;
+    const dupHashEntries = [...byHash.entries()].filter(([, files]) => files.length >= 2);
+    const builtExact = await parallelMap(dupHashEntries, Math.min(16, cpuConc), async ([hash, files]) => {
       files.sort((a, b) => a.relPath.length - b.relPath.length || a.relPath.localeCompare(b.relPath));
       const thumb = IMG_SET.has(files[0].ext) ? await makeThumbDataUrl(sharp, files[0].absPath) : null;
-      const items = files.map((f, i) => {
-        exactDupPaths.add(pathKey(f.absPath));
-        if (i > 0) reclaimableBytes += f.size;
-        return {
-          relPath: f.relPath,
-          absPath: f.absPath,
-          size: f.size,
-          ext: f.ext,
-          keep: i === 0,
-        };
-      });
-      exactGroups.push({
+      const items = files.map((f, i) => ({
+        relPath: f.relPath,
+        absPath: f.absPath,
+        size: f.size,
+        ext: f.ext,
+        keep: i === 0,
+      }));
+      return {
         id: `exact-${hash.slice(0, 10)}`,
         kind: 'exact',
         thumb,
         count: items.length,
         wasteBytes: items.slice(1).reduce((s, x) => s + x.size, 0),
         items,
-      });
+      };
+    });
+    for (const g of builtExact) {
+      for (let i = 0; i < g.items.length; i++) {
+        exactDupPaths.add(pathKey(g.items[i].absPath));
+        if (i > 0) reclaimableBytes += g.items[i].size;
+      }
+      exactGroups.push(g);
     }
     exactGroups.sort((a, b) => b.wasteBytes - a.wasteBytes);
   }
@@ -228,20 +239,27 @@ export async function findDuplicates({ folder, recursive = true, mode = 'both', 
   if ((mode === 'similar' || mode === 'both') && sharp) {
     const threshold = Math.max(0, Math.min(16, Number(maxDistance) || 6));
     const imgFiles = scan.files.filter((f) => IMG_SET.has(f.ext) && !exactDupPaths.has(pathKey(f.absPath)));
-    const MAX_SIMILAR_IMAGES = 3000;
+    const MAX_SIMILAR_IMAGES = 6000;
     const targetImgs = imgFiles.slice(0, MAX_SIMILAR_IMAGES);
 
-    const hashed = [];
-    for (const f of targetImgs) {
+    // Avoid libvips thread oversubscription while hashing many images concurrently
+    try {
+      sharp.concurrency(1);
+    } catch {
+      /* ignore */
+    }
+    const rawHashed = await parallelMap(targetImgs, cpuConc, async (f) => {
       try {
         const info = await computeImageDHash(sharp, f.absPath);
-        hashed.push({ ...f, ...info });
+        return { ...f, ...info };
       } catch {
-        /* skip unreadable */
+        return null;
       }
-    }
+    });
+    const hashed = rawHashed.filter(Boolean);
 
     const visited = new Uint8Array(hashed.length);
+    const rawClusters = [];
     for (let i = 0; i < hashed.length; i++) {
       if (visited[i]) continue;
       const cluster = [hashed[i]];
@@ -256,31 +274,36 @@ export async function findDuplicates({ folder, recursive = true, mode = 'both', 
       if (cluster.length >= 2) {
         visited[i] = 1;
         cluster.sort((a, b) => b.width * b.height - a.width * a.height || b.size - a.size);
-        const items = [];
-        for (let k = 0; k < cluster.length; k++) {
-          const c = cluster[k];
-          const thumb = await makeThumbDataUrl(sharp, c.absPath);
-          if (k > 0) reclaimableBytes += c.size;
-          items.push({
-            relPath: c.relPath,
-            absPath: c.absPath,
-            size: c.size,
-            ext: c.ext,
-            width: c.width,
-            height: c.height,
-            distance: c.distance || 0,
-            thumb,
-            keep: k === 0,
-          });
-        }
-        similarGroups.push({
-          id: `sim-${i}`,
-          kind: 'similar',
-          count: items.length,
-          wasteBytes: items.slice(1).reduce((s, x) => s + x.size, 0),
-          items,
-        });
+        rawClusters.push({ id: `sim-${i}`, cluster });
       }
+    }
+
+    const builtSim = await parallelMap(rawClusters.slice(0, 150), Math.min(16, cpuConc), async ({ id, cluster }) => {
+      const items = await parallelMap(cluster, Math.min(8, cpuConc), async (c, k) => {
+        const thumb = await makeThumbDataUrl(sharp, c.absPath);
+        return {
+          relPath: c.relPath,
+          absPath: c.absPath,
+          size: c.size,
+          ext: c.ext,
+          width: c.width,
+          height: c.height,
+          distance: c.distance || 0,
+          thumb,
+          keep: k === 0,
+        };
+      });
+      return {
+        id,
+        kind: 'similar',
+        count: items.length,
+        wasteBytes: items.slice(1).reduce((s, x) => s + x.size, 0),
+        items,
+      };
+    });
+    for (const g of builtSim) {
+      reclaimableBytes += g.wasteBytes;
+      similarGroups.push(g);
     }
     similarGroups.sort((a, b) => b.wasteBytes - a.wasteBytes);
   }

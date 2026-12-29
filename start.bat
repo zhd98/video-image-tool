@@ -4,6 +4,7 @@ cd /d "%~dp0"
 
 set "NODE_BIN=node"
 if exist "runtime\node.exe" set "NODE_BIN=%~dp0runtime\node.exe"
+if not defined UV_THREADPOOL_SIZE set "UV_THREADPOOL_SIZE=32"
 
 if not exist node_modules (
   echo 首次运行，正在安装依赖 sharp 等...

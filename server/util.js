@@ -160,3 +160,25 @@ export function tailText(text, maxLen = 300) {
   const last = lines.slice(-2).join(' | ');
   return last.length > maxLen ? last.slice(-maxLen) : last;
 }
+
+/**
+ * Run an async mapper over `items` with bounded concurrency, preserving input order.
+ */
+export async function parallelMap(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const limit = Math.max(1, Math.min(list.length, Math.round(Number(concurrency) || 1)));
+  const results = new Array(list.length);
+  let next = 0;
+
+  async function worker() {
+    for (;;) {
+      const idx = next++;
+      if (idx >= list.length) return;
+      results[idx] = await fn(list[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}

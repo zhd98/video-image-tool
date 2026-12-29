@@ -314,7 +314,7 @@ export function normalizeVideoOptions(raw, enginesState) {
         ? input.template.trim().slice(0, 200)
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
-    concurrency: intIn(input.concurrency, 1, 8, 1),
+    concurrency: intIn(input.concurrency, 0, 16, 0),
     sourceFormats: Array.isArray(input.sourceFormats)
       ? [...new Set(input.sourceFormats.map((e) => String(e).toLowerCase().replace(/^\./, '')).filter((e) => VIDEO_EXTS.includes(e)))]
       : [],
@@ -448,6 +448,9 @@ function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFi
   } else {
     if (encoder.ffmpeg === 'libsvtav1') {
       args.push('-preset', String(AV1_PRESET_MAP[options.preset] == null ? 6 : AV1_PRESET_MAP[options.preset]));
+      if (ffmpegThreads > 0) {
+        args.push('-svtav1-params', `lp=${ffmpegThreads}`);
+      }
     } else {
       args.push('-preset', options.preset);
     }
