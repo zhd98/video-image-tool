@@ -440,6 +440,9 @@ export function renderScanResult(container, data) {
     { class: 'scan-line' },
     h('strong', null, `匹配 ${data.count} 个文件`),
     h('span', null, `共 ${fmtBytes(data.totalSize)}`),
+    data.diskFreeBytes != null
+      ? h('span', { class: `badge ${data.diskFreeBytes < data.totalSize ? 'warn' : 'muted'}` }, `磁盘可用 ${fmtBytes(data.diskFreeBytes)}`)
+      : null,
     data.backend
       ? h('span', { class: 'badge accent', title: data.backend.desc || '' }, `后端：${data.backend.name}`)
       : null,

@@ -5,3 +5,4 @@ engines/*/*
 !engines/*/.gitkeep
 .commandcode/
 *.log
+*.lnk

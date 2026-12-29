@@ -1,6 +1,7 @@
-import { h, clear, withBusy, toast } from '../dom.js';
+import { h, clear, withBusy, toast, fmtBytes, savedInfo } from '../dom.js';
 import { post } from '../api.js';
-import { store } from '../store.js';
+import { store, setStatus } from '../store.js';
+import { pickFiles } from '../folders.js';
 import {
   loadSaved,
   saveState,
@@ -18,6 +19,7 @@ import {
 
 const DEFAULTS = {
   folder: '',
+  files: [],
   recursive: true,
   backend: 'auto',
   format: 'keep',
@@ -26,6 +28,7 @@ const DEFAULTS = {
   maxHeight: 0,
   keepMetadata: false,
   lossless: false,
+  skipIfLarger: true,
   targetKb: 0,
   outputMode: 'inplace',
   outputDir: '',
@@ -34,6 +37,7 @@ const DEFAULTS = {
   template: '{name}',
   minSizeKb: 0,
   concurrency: 4,
+  sourceFormats: [],
 };
 
 const FORMAT_LABELS = {
@@ -42,16 +46,26 @@ const FORMAT_LABELS = {
   png: 'PNG',
   webp: 'WebP',
   avif: 'AVIF',
+  jxl: 'JPEG XL (.jxl)',
+  gif: 'GIF',
 };
 
+const BUILTIN_IMG_PRESETS = [
+  { name: '手机拍照归档（HEIC/JPG→WebP 78 · ≤2560px）', patch: { sourceFormats: ['heic', 'jpeg'], format: 'webp', quality: 78, maxWidth: 2560, maxHeight: 2560, lossless: false, skipIfLarger: true } },
+  { name: '网页保存图归档（PNG/JPG/BMP→WebP 78）', patch: { sourceFormats: ['png', 'jpeg', 'bmp'], format: 'webp', quality: 78, maxWidth: 0, maxHeight: 0, lossless: false, skipIfLarger: true } },
+  { name: '极限省空间归档（转 AVIF 65）', patch: { sourceFormats: [], format: 'avif', quality: 65, maxWidth: 0, maxHeight: 0, lossless: false, skipIfLarger: true } },
+  { name: '兼容归档（JPG 80 · 可配 cjpegli）', patch: { sourceFormats: [], format: 'jpeg', quality: 80, maxWidth: 0, maxHeight: 0, lossless: false, skipIfLarger: true } },
+  { name: '仅 PNG → WebP 80（跳过其他）', patch: { sourceFormats: ['png'], format: 'webp', quality: 80, maxWidth: 0, maxHeight: 0, lossless: false, skipIfLarger: true } },
+];
+
 function keepAllowedFor(b) {
-  return b.formats.length > 1 && b.inputFormats.every((f) => b.formats.includes(f));
+  return b.formats.length > 1;
 }
 
 export function viewImages(container) {
   const state = loadSaved('images', DEFAULTS);
   if (state.lossless && Number(state.targetKb) > 0) state.lossless = false;
-  if (!['auto', 'sharp', 'ffmpeg', 'magick', 'cwebp', 'pngquant'].includes(state.backend)) state.backend = 'auto';
+  if (!['auto', 'sharp', 'ffmpeg', 'magick', 'cwebp', 'pngquant', 'oxipng', 'cjpegli', 'cjxl', 'avifenc'].includes(state.backend)) state.backend = 'auto';
 
   const persist = () => saveState('images', state);
   persist();
@@ -94,17 +108,149 @@ export function viewImages(container) {
     },
   });
   const scanResult = h('div');
+  let lastScanFiles = [];
   const scanBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '扫描文件夹');
   scanBtn.addEventListener('click', () => doScan());
+
+  const filesHint = h('div', { class: 'note-line' });
+  const syncFilesHint = () => {
+    const list = Array.isArray(state.files) ? state.files : [];
+    if (!list.length) {
+      filesHint.textContent = '';
+      return;
+    }
+    filesHint.textContent = `已直接选择 ${list.length} 个文件（将忽略上方文件夹设置）：${list.slice(0, 3).map((p) => p.split(/[\\/]/).pop()).join('、')}${list.length > 3 ? ' 等' : ''}`;
+  };
+  syncFilesHint();
+
+  const pickFilesBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+      onClick: async () => {
+        const picked = await pickFiles({ title: '选择一个或多个图片文件', multiple: true, filter: 'image' });
+        if (picked.length) {
+          state.files = picked;
+          persist();
+          syncFilesHint();
+          toast(`已选择 ${picked.length} 个图片文件`, 'ok');
+        }
+      },
+    },
+    '选单个/多个图片'
+  );
+  const clearFilesBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+      onClick: () => {
+        state.files = [];
+        persist();
+        syncFilesHint();
+      },
+    },
+    '清除已选文件'
+  );
+
+  const srcFmtList = Array.isArray(state.sourceFormats) ? state.sourceFormats : [];
+  const srcFmtWrap = h(
+    'div',
+    { class: 'tags' },
+    ...[
+      ['jpeg', 'JPEG'],
+      ['png', 'PNG'],
+      ['webp', 'WebP'],
+      ['avif', 'AVIF'],
+      ['jxl', 'JXL'],
+      ['gif', 'GIF'],
+      ['heic', 'HEIC'],
+      ['bmp', 'BMP'],
+      ['tiff', 'TIFF'],
+    ].map(([fmt, label]) => {
+      const chk = checkbox({
+        label,
+        checked: srcFmtList.includes(fmt),
+        onChange: (checked) => {
+          const cur = new Set(Array.isArray(state.sourceFormats) ? state.sourceFormats : []);
+          if (checked) cur.add(fmt);
+          else cur.delete(fmt);
+          state.sourceFormats = [...cur];
+          persist();
+        },
+      });
+      return chk.el;
+    })
+  );
+
+  const presetsWrap = h('div', { class: 'tags' });
+  const renderPresets = () => {
+    clear(presetsWrap);
+    const custom = ((store.status && store.status.config && store.status.config.presets) || []).filter((p) => p.kind === 'image');
+    const all = [...BUILTIN_IMG_PRESETS.map((p) => ({ ...p, builtin: true })), ...custom];
+    for (const p of all) {
+      presetsWrap.append(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm',
+            onClick: () => {
+              Object.assign(state, p.patch || p.options || {});
+              persist();
+              toast(`已应用预设：${p.name}`, 'ok');
+              clear(container);
+              viewImages(container);
+            },
+          },
+          p.name
+        )
+      );
+    }
+    presetsWrap.append(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm',
+          onClick: async () => {
+            const name = window.prompt('输入新图片预设名称（例如：日常 PNG 转 WebP）');
+            if (!name || !name.trim()) return;
+            const curPresets = [...((store.status && store.status.config && store.status.config.presets) || [])];
+            curPresets.push({
+              id: `img-${Date.now().toString(36)}`,
+              kind: 'image',
+              name: name.trim().slice(0, 40),
+              options: collectOptions(),
+            });
+            try {
+              const res = await post('/api/config', { presets: curPresets });
+              setStatus({ ...store.status, ...res });
+              renderPresets();
+              toast('预设已保存', 'ok');
+            } catch (err) {
+              toast(err.message || '保存预设失败', 'error');
+            }
+          },
+        },
+        '+ 保存当前为预设'
+      )
+    );
+  };
+  renderPresets();
 
   const sourceCard = h(
     'section',
     { class: 'card' },
-    h('div', { class: 'card-title' }, h('h2', null, '源文件夹')),
+    h('div', { class: 'card-title' }, h('h2', null, '源文件夹 / 文件与快捷预设')),
     h(
       'div',
       { class: 'grid-fields' },
-      field('图片文件夹', folderInput.el, '可输入路径、从最近使用中选择，或点击“选择”浏览目录', 'span-2'),
+      field('快捷预设方案', presetsWrap, '一键套用常用参数，或把当前配置保存为自定义预设', 'span-2'),
+      field('图片文件夹', folderInput.el, '可输入路径、从最近使用中选择，或点击“选择”调用系统文件夹选择器', 'span-2'),
+      field('或直接选择图片文件', h('div', null, h('div', { class: 'btn-row' }, pickFilesBtn, clearFilesBtn), filesHint), null, 'span-2'),
+      field('源格式过滤（留空 = 全部支持格式）', srcFmtWrap, '例如只勾选 PNG 并把目标格式设为 WebP，则会跳过 JPG 等其他格式', 'span-2'),
       h('div', { class: 'field' }, recursiveChk.el, h('div', { class: 'field-hint' }, '递归处理所有子目录；同目录的临时文件与被排除目录会自动跳过')),
       h('div', { class: 'field' }, h('div', { class: 'btn-row' }, scanBtn), h('div', { class: 'field-hint' }, '扫描只统计匹配文件，不会修改任何文件'))
     ),
@@ -132,7 +278,10 @@ export function viewImages(container) {
       const b = selectedBackend();
       if (b) {
         if (b.id === 'cwebp') state.format = 'webp';
-        if (b.id === 'pngquant') state.format = 'png';
+        if (b.id === 'pngquant' || b.id === 'oxipng') state.format = 'png';
+        if (b.id === 'cjpegli') state.format = 'jpeg';
+        if (b.id === 'cjxl') state.format = 'jxl';
+        if (b.id === 'avifenc') state.format = 'avif';
         if (state.format === 'keep' && !keepAllowedFor(b)) {
           state.format = b.formats[0] || 'keep';
         }
@@ -160,6 +309,8 @@ export function viewImages(container) {
       { value: 'png', label: FORMAT_LABELS.png, disabled: !has('png') },
       { value: 'webp', label: FORMAT_LABELS.webp, disabled: !has('webp') },
       { value: 'avif', label: FORMAT_LABELS.avif, disabled: !has('avif') },
+      { value: 'jxl', label: FORMAT_LABELS.jxl, disabled: !has('jxl') },
+      { value: 'gif', label: FORMAT_LABELS.gif, disabled: !has('gif') },
     ];
   }
 
@@ -246,6 +397,15 @@ export function viewImages(container) {
     },
   });
 
+  const skipLargerChk = checkbox({
+    label: '压缩后变大则跳过并保留原文件（推荐）',
+    checked: state.skipIfLarger !== false,
+    onChange: (v) => {
+      state.skipIfLarger = v;
+      persist();
+    },
+  });
+
   const qualityField = field(
     '质量',
     qualitySlider.el,
@@ -267,7 +427,8 @@ export function viewImages(container) {
       field('最大高度 (px)', maxHeightInput, '0 = 不限制；只缩小不放大，保持宽高比'),
       field('目标大小 (KB)', targetKbInput, '0 = 关闭；填写后自动搜索质量使输出尽量不超过该大小（会多次试编码，且不能与无损同时使用）'),
       h('div', { class: 'field' }, metaChk.el, h('div', { class: 'field-hint' }, '默认会移除元数据（EXIF 方向会先自动校正）')),
-      h('div', { class: 'field span-2' }, losslessChk.el, h('div', { class: 'field-hint' }, '无损时忽略质量参数；JPEG 不支持无损。PNG 无损即默认行为'))
+      h('div', { class: 'field' }, losslessChk.el, h('div', { class: 'field-hint' }, '无损时忽略质量参数；JPEG 不支持无损')),
+      h('div', { class: 'field' }, skipLargerChk.el, h('div', { class: 'field-hint' }, '若压缩产物不小于原文件，则自动丢弃产物保留原图'))
     ),
     backendNote
   );
@@ -398,6 +559,7 @@ export function viewImages(container) {
       maxHeight: Number(state.maxHeight) || 0,
       keepMetadata: !!state.keepMetadata,
       lossless: !!state.lossless,
+      skipIfLarger: state.skipIfLarger !== false,
       targetKb: Number(state.targetKb) || 0,
       outputMode: state.outputMode === 'folder' ? 'folder' : 'inplace',
       outputDir: String(state.outputDir || '').trim(),
@@ -406,7 +568,64 @@ export function viewImages(container) {
       template: String(state.template || '{name}').trim() || '{name}',
       minSizeKb: Number(state.minSizeKb) || 0,
       concurrency: Number(state.concurrency) || 4,
+      sourceFormats: Array.isArray(state.sourceFormats) ? state.sourceFormats : [],
     };
+  }
+
+  function openPreviewModal(data) {
+    const info = savedInfo(data.before, data.after);
+    const overlay = h('div', { class: 'modal-overlay' });
+    const close = () => overlay.remove();
+    const modal = h(
+      'div',
+      { class: 'modal', style: 'max-width:860px;width:94vw' },
+      h(
+        'div',
+        { class: 'modal-head' },
+        h('h3', null, `试压对比预览 · ${data.name}`),
+        h('button', { type: 'button', class: 'modal-close', onClick: close }, '×')
+      ),
+      h(
+        'div',
+        { class: 'modal-body' },
+        h(
+          'div',
+          { class: 'tags', style: 'margin-bottom:10px' },
+          h('span', { class: 'tag' }, `原图：${fmtBytes(data.before)}`),
+          h('span', { class: 'tag good' }, `压缩后：${fmtBytes(data.after)}（${info.text}）`),
+          h('span', { class: 'tag' }, `输出：${String(data.targetFormat || '').toUpperCase()}`),
+          h('span', { class: 'tag' }, `后端：${data.backend}`),
+          h('span', { class: 'tag' }, `耗时 ${data.ms} ms`),
+          data.wouldSkip ? h('span', { class: 'badge warn' }, '实际任务中将触发“变大跳过”') : null
+        ),
+        h(
+          'div',
+          { style: 'display:grid;grid-template-columns:1fr 1fr;gap:12px' },
+          h(
+            'div',
+            null,
+            h('div', { class: 'field-label', style: 'margin-bottom:4px' }, '原图'),
+            data.origDataUrl
+              ? h('img', { src: data.origDataUrl, style: 'width:100%;max-height:52vh;object-fit:contain;border-radius:8px;background:#0f172a' })
+              : h('div', { class: 'note-line' }, '原图格式不支持浏览器直接预览')
+          ),
+          h(
+            'div',
+            null,
+            h('div', { class: 'field-label', style: 'margin-bottom:4px' }, '压缩后'),
+            data.outDataUrl
+              ? h('img', { src: data.outDataUrl, style: 'width:100%;max-height:52vh;object-fit:contain;border-radius:8px;background:#0f172a' })
+              : h('div', { class: 'note-line' }, '输出图片过大，仅展示体积统计')
+          )
+        )
+      ),
+      h('div', { class: 'modal-foot' }, h('span', { class: 'note-line' }, '未修改原文件，仅用于调整参数参考'), h('button', { type: 'button', class: 'btn', onClick: close }, '关闭'))
+    );
+    overlay.append(modal);
+    overlay.addEventListener('mousedown', (e) => {
+      if (e.target === overlay) close();
+    });
+    document.body.append(overlay);
   }
 
   async function doScan() {
@@ -423,27 +642,51 @@ export function viewImages(container) {
           folder: state.folder.trim(),
           options: collectOptions(),
         });
+        lastScanFiles = Array.isArray(data.files) ? data.files : [];
         renderScanResult(scanResult, data);
       } catch (err) {
         clear(scanResult);
+        lastScanFiles = [];
         showError(err.message || String(err));
       }
     });
   }
 
+  const previewBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '单图试压对比预览');
+  previewBtn.addEventListener('click', async () => {
+    showError('');
+    let sample = (Array.isArray(state.files) && state.files[0]) || (lastScanFiles[0] && lastScanFiles[0].absPath) || '';
+    if (!sample) {
+      const picked = await pickFiles({ title: '选择一张图片进行试压预览', multiple: false, filter: 'image' });
+      sample = picked[0] || '';
+    }
+    if (!sample) return;
+    await withBusy(previewBtn, async () => {
+      try {
+        const res = await post('/api/preview/image', { inputPath: sample, options: collectOptions() });
+        openPreviewModal(res);
+      } catch (err) {
+        showError(err.message || String(err));
+        toast(err.message || '试压预览失败', 'error');
+      }
+    });
+  });
+
   const startBtn = h('button', { type: 'button', class: 'btn btn-lg' }, '开始压缩');
   startBtn.addEventListener('click', async () => {
     showError('');
-    if (!String(state.folder || '').trim()) {
-      showError('请先选择源文件夹');
+    const hasFiles = Array.isArray(state.files) && state.files.length > 0;
+    if (!hasFiles && !String(state.folder || '').trim()) {
+      showError('请先选择源文件夹或直接选择图片文件');
       return;
     }
-    rememberFolder(state.folder);
+    if (!hasFiles) rememberFolder(state.folder);
     persist();
     await withBusy(startBtn, async () => {
       try {
         const res = await post('/api/jobs/image', {
           folder: state.folder.trim(),
+          files: hasFiles ? state.files : undefined,
           ...collectOptions(),
         });
         toast('图片压缩任务已创建', 'ok');
@@ -458,9 +701,9 @@ export function viewImages(container) {
   const actionHint = h(
     'div',
     { class: 'hint' },
-    '任务会按顺序执行，可在“任务”页查看实时进度、逐文件结果并取消。'
+    '任务会按顺序执行，可在“任务”页查看实时进度、暂停/重试/取消。'
   );
-  const actionCard = h('section', { class: 'card' }, h('div', { class: 'action-bar' }, actionHint, startBtn));
+  const actionCard = h('section', { class: 'card' }, h('div', { class: 'action-bar' }, actionHint, h('div', { class: 'btn-row' }, previewBtn, startBtn)));
 
   const head = h(
     'div',

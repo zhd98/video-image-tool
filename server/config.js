@@ -13,12 +13,38 @@ export const DEFAULT_CONFIG = {
     magick: '',
     cwebp: '',
     pngquant: '',
+    oxipng: '',
+    cjpegli: '',
+    cjxl: '',
+    avifenc: '',
   },
   recycleDir: '',
+  autoShutdownOnClose: true,
+  performance: {
+    mode: 'auto',
+    nightStart: '23:00',
+    nightEnd: '07:00',
+    dayConcurrency: 1,
+    nightConcurrency: 4,
+    dayThreads: 2,
+    nightThreads: 0,
+  },
+  presets: [],
 };
 
 function cleanPathValue(v) {
   return typeof v === 'string' ? v.trim() : '';
+}
+
+function cleanHhMm(v, fallback) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return /^\d{1,2}:\d{2}$/.test(s) ? s : fallback;
+}
+
+function intIn(v, min, max, def) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
 }
 
 function normalizeConfig(raw) {
@@ -28,11 +54,29 @@ function normalizeConfig(raw) {
   for (const key of Object.keys(DEFAULT_CONFIG.engines)) {
     engines[key] = cleanPathValue(enginesIn[key]);
   }
+  const perfIn = input.performance && typeof input.performance === 'object' ? input.performance : {};
   const portNum = Number(input.port);
   return {
     port: Number.isInteger(portNum) && portNum > 0 && portNum < 65536 ? portNum : DEFAULT_CONFIG.port,
     engines,
     recycleDir: cleanPathValue(input.recycleDir),
+    autoShutdownOnClose: input.autoShutdownOnClose !== false,
+    performance: {
+      mode: ['auto', 'low', 'normal', 'high'].includes(perfIn.mode)
+        ? perfIn.mode
+        : DEFAULT_CONFIG.performance.mode,
+      nightStart: cleanHhMm(perfIn.nightStart, DEFAULT_CONFIG.performance.nightStart),
+      nightEnd: cleanHhMm(perfIn.nightEnd, DEFAULT_CONFIG.performance.nightEnd),
+      dayConcurrency: intIn(perfIn.dayConcurrency, 1, 16, DEFAULT_CONFIG.performance.dayConcurrency),
+      nightConcurrency: intIn(perfIn.nightConcurrency, 1, 16, DEFAULT_CONFIG.performance.nightConcurrency),
+      dayThreads: intIn(perfIn.dayThreads, 0, 64, DEFAULT_CONFIG.performance.dayThreads),
+      nightThreads: intIn(perfIn.nightThreads, 0, 64, DEFAULT_CONFIG.performance.nightThreads),
+    },
+    presets: Array.isArray(input.presets)
+      ? input.presets
+          .filter((p) => p && typeof p === 'object' && typeof p.id === 'string' && typeof p.name === 'string')
+          .slice(0, 50)
+      : [],
   };
 }
 

@@ -36,10 +36,12 @@ function describeOptions(s) {
   const o = s.options || {};
   if (s.type === 'image') {
     const parts = [
+      Array.isArray(o.sourceFormats) && o.sourceFormats.length ? `源格式 ${o.sourceFormats.map((f) => String(f).toUpperCase()).join('/')}` : null,
       `格式 ${o.format === 'keep' ? '保持原格式' : o.format ? String(o.format).toUpperCase() : '—'}`,
       `质量 ${o.quality}`,
       o.targetKb > 0 ? `目标大小 ${o.targetKb} KB` : null,
       o.lossless ? '无损' : null,
+      o.skipIfLarger ? '变大跳过' : null,
       o.keepMetadata ? '保留元数据' : null,
       o.maxWidth || o.maxHeight ? `最大尺寸 ${o.maxWidth || '不限'}×${o.maxHeight || '不限'}` : null,
       o.outputMode === 'folder' ? `输出到 ${o.outputDir || '指定文件夹'}` : '原地覆盖',
@@ -56,9 +58,14 @@ function describeOptions(s) {
     return parts.filter(Boolean).join(' · ');
   }
   const parts = [
+    Array.isArray(o.sourceFormats) && o.sourceFormats.length ? `源格式 ${o.sourceFormats.map((f) => String(f).toUpperCase()).join('/')}` : null,
     `编码器 ${s.encoder || o.encoder || '—'}`,
+    o.container ? `容器 ${String(o.container).toUpperCase()}` : null,
     o.targetMb > 0 ? `目标大小 ${o.targetMb} MB` : `CRF ${o.crf}`,
     `预设 ${o.preset}`,
+    o.keepStreams ? '保留字幕与多音轨' : null,
+    o.hdrToSdr ? 'HDR→SDR' : null,
+    o.skipIfLarger ? '变大跳过' : null,
     o.maxWidth || o.maxHeight ? `最大尺寸 ${o.maxWidth || '不限'}×${o.maxHeight || '不限'}` : null,
     o.fps > 0 ? `${o.fps} fps` : null,
     o.audio === 'none' ? '移除音频' : o.audio === 'copy' ? '复制音频' : `音频 ${o.audio} kbps`,
@@ -129,6 +136,7 @@ function renderList(container) {
         { class: 'job-meta' },
         h('span', null, `${job.done || 0} / ${job.total || 0} 个文件`),
         h('span', null, `成功 ${job.succeeded || 0}`),
+        job.skipped ? h('span', null, `跳过 ${job.skipped}`) : null,
         job.failed ? h('span', null, `失败 ${job.failed}`) : null,
         job.bytesBefore ? h('span', null, `${fmtBytes(job.bytesBefore)} → ${fmtBytes(job.bytesAfter)}`) : null,
         saved.cls ? h('span', { class: saved.cls }, saved.text) : null,
@@ -172,6 +180,48 @@ function renderDetail(container, jobId) {
   const titleText = h('h1', null, '任务详情');
   const subText = h('p', null, '');
   const backLink = h('a', { class: 'btn btn-ghost btn-sm', href: '#/jobs' }, '← 返回任务列表');
+  const openDirBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, '打开目录');
+  openDirBtn.hidden = true;
+  openDirBtn.addEventListener('click', async () => {
+    if (!summary) return;
+    const dir = (summary.options && summary.options.outputMode === 'folder' && summary.options.outputDir) || summary.folder;
+    if (!dir) return;
+    try {
+      await post('/api/fs/open', { path: dir });
+    } catch (err) {
+      toast(err.message || '无法打开目录', 'error');
+    }
+  });
+
+  const pauseBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '暂停任务');
+  pauseBtn.hidden = true;
+  pauseBtn.addEventListener('click', async () => {
+    if (!summary) return;
+    const action = summary.status === 'paused' ? 'resume' : 'pause';
+    await withBusy(pauseBtn, async () => {
+      try {
+        await post(`/api/jobs/${jobId}/${action}`, {});
+        toast(action === 'pause' ? '已暂停新文件派发（当前文件完成后生效）' : '已恢复任务', 'ok');
+      } catch (err) {
+        toast(err.message || '操作失败', 'error');
+      }
+    });
+  });
+
+  const retryBtn = h('button', { type: 'button', class: 'btn' }, '重试 / 继续未完成');
+  retryBtn.hidden = true;
+  retryBtn.addEventListener('click', async () => {
+    await withBusy(retryBtn, async () => {
+      try {
+        const r = await post(`/api/jobs/${jobId}/retry`, {});
+        toast(`已重新加入队列（共 ${r.retried || 0} 个文件）`, 'ok');
+        refetchDetail();
+      } catch (err) {
+        toast(err.message || '重试失败', 'error');
+      }
+    });
+  });
+
   const cancelBtn = h('button', { type: 'button', class: 'btn btn-danger-ghost' }, '取消任务');
   cancelBtn.hidden = true;
   cancelBtn.addEventListener('click', () => doCancel());
@@ -179,8 +229,8 @@ function renderDetail(container, jobId) {
   const head = h(
     'div',
     { class: 'page-head' },
-    h('div', null, h('div', { class: 'btn-row', style: 'margin-bottom:10px' }, backLink), titleText, subText),
-    h('div', { class: 'btn-row' }, cancelBtn)
+    h('div', null, h('div', { class: 'btn-row', style: 'margin-bottom:10px' }, backLink, openDirBtn), titleText, subText),
+    h('div', { class: 'btn-row' }, pauseBtn, retryBtn, cancelBtn)
   );
 
   const summaryHost = h('div');
@@ -204,8 +254,12 @@ function renderDetail(container, jobId) {
     const duration =
       s.finishedAt && s.startedAt ? fmtDuration(s.finishedAt - s.startedAt) : s.status === 'running' ? '进行中' : '—';
 
-    cancelBtn.hidden = !(s.status === 'queued' || s.status === 'running');
+    cancelBtn.hidden = !(s.status === 'queued' || s.status === 'running' || s.status === 'paused');
     cancelBtn.disabled = cancelling;
+    pauseBtn.hidden = !(s.status === 'running' || s.status === 'paused');
+    pauseBtn.textContent = s.status === 'paused' ? '继续任务' : '暂停任务';
+    retryBtn.hidden = !s.canRetry;
+    openDirBtn.hidden = !s.folder;
 
     const bar = h('div', { class: `progress ${progressClass(s.status)}`, style: 'margin:12px 0 6px' }, h('span'));
     bar.firstChild.style.width = pctText(s.progress || 0);
@@ -221,22 +275,30 @@ function renderDetail(container, jobId) {
       s.finishedAt ? h('span', { class: 'badge muted' }, `结束 ${fmtTime(s.finishedAt)}`) : null
     );
 
+    const activeList = Array.isArray(s.activeItems) && s.activeItems.length ? s.activeItems : s.current ? [s.current] : [];
     const currentEl =
-      s.status === 'running' && s.current
-        ? h('div', { class: 'job-current' }, `正在处理：${s.current.name}（${pctText(s.current.progress || 0)}）`)
-        : s.status === 'queued'
-          ? h('div', { class: 'job-current' }, '排队中，前一个任务结束后开始…')
-          : null;
+      s.status === 'paused'
+        ? h('div', { class: 'job-current' }, '任务已暂停（等待当前活跃文件结束后保持暂停，点击“继续任务”恢复）')
+        : s.status === 'running' && activeList.length
+          ? h(
+              'div',
+              { class: 'job-current' },
+              `正在处理（${activeList.length} 并发）：` +
+                activeList.slice(0, 4).map((x) => `${x.name} (${pctText(x.progress || 0)})`).join('  |  ')
+            )
+          : s.status === 'queued'
+            ? h('div', { class: 'job-current' }, '排队中，前一个任务结束后开始…')
+            : null;
 
     const stats = h(
       'div',
       { class: 'stat-strip' },
       statBox('总进度', pctText(s.progress || 0)),
       statBox('已处理 / 总数', `${s.done || 0} / ${s.total || 0}`),
-      statBox('成功 / 失败', `${s.succeeded || 0} / ${s.failed || 0}`),
-      statBox('处理前', fmtBytes(s.bytesBefore || 0)),
+      statBox('成功 / 跳过 / 失败', `${s.succeeded || 0} / ${s.skipped || 0} / ${s.failed || 0}`),
+      statBox('成功项原体积', fmtBytes(s.bytesBefore || 0)),
       statBox('处理后', s.bytesAfter ? fmtBytes(s.bytesAfter) : '—'),
-      statBox('体积变化', s.bytesAfter ? saved.text : '—', s.bytesAfter ? saved.cls : ''),
+      statBox('真实体积变化', s.bytesAfter ? saved.text : '—', s.bytesAfter ? saved.cls : ''),
       statBox('耗时', duration)
     );
 

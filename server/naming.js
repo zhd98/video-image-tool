@@ -5,7 +5,7 @@ export function padIndex(n, width) {
 }
 
 export function applyTemplate(template, ctx) {
-  return String(template == null ? '' : template).replace(/\{([a-zA-Z]+)(?::(\d+))?\}/g, (match, key, pad) => {
+  return String(template == null ? '' : template).replace(/\{([a-zA-Z_]+)(?::(\d+))?\}/g, (match, key, pad) => {
     const k = key.toLowerCase();
     if (k === 'index' || k === 'i' || k === 'n') {
       const value = ctx.index == null ? 1 : ctx.index;
@@ -14,6 +14,11 @@ export function applyTemplate(template, ctx) {
     if (k === 'name') return ctx.name == null ? '' : String(ctx.name);
     if (k === 'ext') return ctx.ext == null ? '' : String(ctx.ext);
     if (k === 'date') return ctx.date || todayStamp();
+    if (k === 'mtime_date' || k === 'exif_date') return ctx.mtime_date || ctx.date || todayStamp();
+    if (k === 'width') return ctx.width ? String(ctx.width) : '';
+    if (k === 'height') return ctx.height ? String(ctx.height) : '';
+    if (k === 'res') return ctx.width && ctx.height ? `${ctx.width}x${ctx.height}` : '';
+    if (k === 'codec') return ctx.codec ? String(ctx.codec) : '';
     if (k === 'parent') return ctx.parent == null ? '' : String(ctx.parent);
     return match;
   });

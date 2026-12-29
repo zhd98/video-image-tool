@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #eef2f9;
   --bg-soft: #e4eaf5;
   --surface: #ffffff;
@@ -25,12 +25,40 @@
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.08);
   --radius: 14px;
   --radius-sm: 9px;
-  --mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+  --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --sans: "Segoe UI Variable Text", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0a1120;
+  --bg-soft: #0e172a;
+  --surface: #111c31;
+  --surface-2: #15223a;
+  --surface-3: #1a2a46;
+  --text: #e6edf7;
+  --text-2: #c3d0e4;
+  --muted: #8fa0bb;
+  --border: #223149;
+  --border-strong: #31456a;
+  --accent: #3b82f6;
+  --accent-strong: #60a5fa;
+  --accent-soft: #1e3a6e;
+  --accent-text: #ffffff;
+  --cyan: #22d3ee;
+  --success: #4ade80;
+  --success-soft: #123626;
+  --warn: #fbbf24;
+  --warn-soft: #3a2c0b;
+  --danger: #f87171;
+  --danger-soft: #3d1717;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px -14px rgba(0, 0, 0, 0.6);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #0a1120;
     --bg-soft: #0e172a;
     --surface: #111c31;
@@ -86,12 +114,137 @@ body {
 body {
   font-family: var(--sans);
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--text);
   background: radial-gradient(1200px 500px at 85% -10%, rgba(37, 99, 235, 0.09), transparent 60%),
     radial-gradient(900px 400px at -10% 10%, rgba(6, 182, 212, 0.08), transparent 55%),
     var(--bg);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums;
+}
+
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.topbar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.theme-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.theme-seg button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.15s, color 0.15s;
+}
+
+.theme-seg button:hover {
+  color: var(--text);
+}
+
+.theme-seg button.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.font-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 185px;
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.font-picker-btn:hover {
+  border-color: var(--accent);
+  background: var(--surface-3);
+}
+
+.font-modal-list {
+  max-height: 52vh;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.font-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.font-item:hover {
+  border-color: var(--accent);
+  background: var(--surface-3);
+}
+
+.font-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.font-item-name {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.font-item-sample {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.font-group-title {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 6px;
 }
 
 a {

@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "FFmpeg 管理台",
   "short_name": "FFmpeg 管理台",
   "description": "本地 PWA 媒体压缩管理台：图片压缩、视频压缩、批量重命名，引擎解耦",

@@ -2,11 +2,15 @@ import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { loadConfig, saveConfig } from './config.js';
+import { loadConfig, saveConfig, getRecycleDir } from './config.js';
 import { detectEngines, getEnginesState } from './engines.js';
-import { listDirectory } from './scan.js';
+import { listDirectory, pickNativeFolder, pickNativeFiles, openFolderInOs, getDirStats, listSystemFonts } from './scan.js';
+import { runProcess } from './proc.js';
 import * as jobs from './jobs.js';
-import { normalizeRenameOptions, buildRenamePlan, applyRename } from './rename.js';
+import { getEffectivePolicy } from './performance.js';
+import { previewSingleImage } from './image.js';
+import { normalizeRenameOptions, buildRenamePlan, applyRename, getLastRenameUndo, undoLastRename } from './rename.js';
+import { toolTrimVideo, toolExtractAudio, toolVideoToClip, toolConcatVideos } from './tools.js';
 import {
   WEB_DIR,
   DATA_DIR,
@@ -137,8 +141,12 @@ async function statusPayload() {
       engines: { ...config.engines },
       recycleDir: config.recycleDir,
       defaultRecycleDir: DEFAULT_RECYCLE_DIR,
+      autoShutdownOnClose: config.autoShutdownOnClose !== false,
+      performance: { ...config.performance },
+      presets: Array.isArray(config.presets) ? config.presets : [],
     },
-    renameTokens: ['{name}', '{ext}', '{index}', '{index:3}', '{date}', '{parent}'],
+    performanceState: getEffectivePolicy(config),
+    renameTokens: ['{name}', '{ext}', '{index}', '{index:3}', '{date}', '{mtime_date}', '{width}', '{height}', '{res}', '{codec}', '{parent}'],
   };
 }
 
@@ -148,9 +156,12 @@ async function handleConfigSave(body) {
     port: config.port,
     engines: { ...config.engines },
     recycleDir: config.recycleDir,
+    autoShutdownOnClose: config.autoShutdownOnClose,
+    performance: { ...config.performance },
+    presets: Array.isArray(config.presets) ? config.presets : [],
   };
   if (input.engines && typeof input.engines === 'object') {
-    for (const key of ['ffmpeg', 'ffprobe', 'magick', 'cwebp', 'pngquant']) {
+    for (const key of ['ffmpeg', 'ffprobe', 'magick', 'cwebp', 'pngquant', 'oxipng', 'cjpegli', 'cjxl', 'avifenc']) {
       if (typeof input.engines[key] === 'string') {
         next.engines[key] = input.engines[key].trim();
       }
@@ -159,13 +170,59 @@ async function handleConfigSave(body) {
   if (typeof input.recycleDir === 'string') {
     next.recycleDir = input.recycleDir.trim();
   }
+  if (typeof input.autoShutdownOnClose === 'boolean') {
+    next.autoShutdownOnClose = input.autoShutdownOnClose;
+  }
+  if (input.performance && typeof input.performance === 'object') {
+    next.performance = { ...next.performance, ...input.performance };
+  }
+  if (Array.isArray(input.presets)) {
+    next.presets = input.presets;
+  }
+  const enginesChanged = !!(input.engines && typeof input.engines === 'object');
   config = await saveConfig(next);
-  await detectEngines(config);
-  appendServerLog('引擎配置已保存并重新检测');
+  jobs.setJobsConfig(config);
+  if (!config.autoShutdownOnClose && shutdownTimer) {
+    clearTimeout(shutdownTimer);
+    shutdownTimer = null;
+  }
+  if (enginesChanged || input.redetect) {
+    await detectEngines(config);
+  }
+  appendServerLog('配置已保存');
   return await statusPayload();
 }
 
 const clients = new Set();
+let hasHadClient = false;
+let shutdownTimer = null;
+let serverRef = null;
+let stopping = false;
+
+function triggerGracefulShutdown(reason, delayMs = 6000) {
+  if (stopping) return;
+  if (!config || config.autoShutdownOnClose === false) return;
+  if (shutdownTimer) clearTimeout(shutdownTimer);
+  shutdownTimer = setTimeout(() => {
+    shutdownTimer = null;
+    if (clients.size > 0 || stopping) return;
+    if (!config || config.autoShutdownOnClose === false) return;
+    stopping = true;
+    appendServerLog(reason || '前端已关闭，自动停止后端服务');
+    try {
+      jobs.shutdownJobs();
+    } catch {
+      /* ignore */
+    }
+    if (serverRef) {
+      serverRef.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1500).unref();
+    } else {
+      process.exit(0);
+    }
+  }, delayMs);
+  if (typeof shutdownTimer.unref === 'function') shutdownTimer.unref();
+}
 
 function broadcast(payload) {
   for (const send of clients) send(payload);
@@ -191,6 +248,11 @@ function handleSse(req, res) {
       /* ignore */
     }
   };
+  hasHadClient = true;
+  if (shutdownTimer) {
+    clearTimeout(shutdownTimer);
+    shutdownTimer = null;
+  }
   send({ type: 'jobs', jobs: jobs.listSummaries() });
   clients.add(send);
 
@@ -206,6 +268,9 @@ function handleSse(req, res) {
   req.on('close', () => {
     clearInterval(ping);
     clients.delete(send);
+    if (clients.size === 0 && hasHadClient) {
+      triggerGracefulShutdown('所有前端页面已关闭，自动停止后端与压缩任务', 6000);
+    }
   });
 }
 
@@ -229,6 +294,25 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (method === 'GET' && pathname === '/api/system/fonts') {
+    const fonts = await listSystemFonts();
+    sendJson(res, 200, { ok: true, ...fonts });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/recycle/info') {
+    const recDir = path.resolve(getRecycleDir(config));
+    const stats = await getDirStats(recDir);
+    sendJson(res, 200, { ok: true, ...stats });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/rename/undo-info') {
+    const info = await getLastRenameUndo();
+    sendJson(res, 200, { ok: true, undo: info });
+    return;
+  }
+
   if (method === 'GET' && pathname === '/api/jobs') {
     sendJson(res, 200, { ok: true, jobs: jobs.listSummaries() });
     return;
@@ -247,7 +331,6 @@ async function handleApi(req, res, url) {
 
   const cancelMatch = pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/cancel$/);
   if (method === 'POST' && cancelMatch) {
-    // consume body if any
     await readJsonBody(req).catch(() => {});
     const r = jobs.cancelJob(cancelMatch[1]);
     if (!r.ok) {
@@ -258,8 +341,167 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  const pauseMatch = pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/pause$/);
+  if (method === 'POST' && pauseMatch) {
+    await readJsonBody(req).catch(() => {});
+    const r = jobs.pauseJob(pauseMatch[1]);
+    if (!r.ok) {
+      sendJson(res, r.status || 400, { error: r.error });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const resumeMatch = pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/resume$/);
+  if (method === 'POST' && resumeMatch) {
+    await readJsonBody(req).catch(() => {});
+    const r = jobs.resumeJob(resumeMatch[1]);
+    if (!r.ok) {
+      sendJson(res, r.status || 400, { error: r.error });
+      return;
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const retryMatch = pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)\/retry$/);
+  if (method === 'POST' && retryMatch) {
+    await readJsonBody(req).catch(() => {});
+    const r = jobs.retryFailedJob(retryMatch[1]);
+    if (!r.ok) {
+      sendJson(res, r.status || 400, { error: r.error });
+      return;
+    }
+    sendJson(res, 200, r);
+    return;
+  }
+
   if (method === 'POST') {
     const body = await readJsonBody(req);
+
+    if (pathname === '/api/fs/pick') {
+      const r = await pickNativeFolder({
+        initial: typeof body.initial === 'string' ? body.initial : '',
+        title: typeof body.title === 'string' ? body.title : '选择文件夹',
+      });
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/fs/pick-files') {
+      const r = await pickNativeFiles({
+        initial: typeof body.initial === 'string' ? body.initial : '',
+        title: typeof body.title === 'string' ? body.title : '选择文件',
+        multiple: body.multiple !== false,
+        filter: typeof body.filter === 'string' ? body.filter : 'all',
+      });
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/fs/open') {
+      const r = await openFolderInOs(body.path || '');
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '无法打开目录' });
+        return;
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/recycle/clear') {
+      const recDir = path.resolve(getRecycleDir(config));
+      const entries = await fsp.readdir(recDir).catch(() => []);
+      for (const name of entries) {
+        await fsp.rm(path.join(recDir, name), { recursive: true, force: true }).catch(() => {});
+      }
+      const stats = await getDirStats(recDir);
+      sendJson(res, 200, { ok: true, ...stats });
+      return;
+    }
+
+    if (pathname === '/api/preview/image') {
+      const r = await previewSingleImage({
+        enginesState: getEnginesState(),
+        rawOptions: body.options || {},
+        inputPath: body.inputPath || '',
+      });
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '预览失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/rename/undo') {
+      const r = await undoLastRename();
+      if (!r.ok) {
+        sendJson(res, r.status || 400, { error: r.error || '撤销失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/tools/trim') {
+      const r = await toolTrimVideo(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/tools/extract-audio') {
+      const r = await toolExtractAudio(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '音频提取失败', results: r.results });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/tools/clip') {
+      const r = await toolVideoToClip(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/tools/concat') {
+      const r = await toolConcatVideos(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/lifecycle/closing') {
+      if (clients.size === 0 && hasHadClient) {
+        triggerGracefulShutdown('前端窗口关闭，自动停止后端服务', 2500);
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/shortcut') {
+      const r = await runProcess(process.execPath, [path.join(PROJECT_ROOT, 'scripts', 'create-shortcut.js')]);
+      if (r.code !== 0) {
+        sendJson(res, 500, { error: r.stderr || r.stdout || '创建桌面快捷方式失败' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, message: r.stdout.trim() });
+      return;
+    }
 
     if (pathname === '/api/scan') {
       const r = await jobs.previewScan(body, config);
@@ -437,11 +679,13 @@ async function main() {
   await ensureDir(path.join(PROJECT_ROOT, 'engines', process.platform));
 
   config = await loadConfig();
+  jobs.setJobsConfig(config);
   const state = await detectEngines(config);
   await jobs.initializeJobs();
 
   const port = Number(process.env.PORT) || config.port || 4780;
   const server = http.createServer(handleRequest);
+  serverRef = server;
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
@@ -466,7 +710,6 @@ async function main() {
     appendServerLog(`服务启动，端口 ${port}，平台 ${process.platform}`);
   });
 
-  let stopping = false;
   const stop = () => {
     if (stopping) return;
     stopping = true;
@@ -480,6 +723,12 @@ async function main() {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  process.on('uncaughtException', (err) => {
+    appendServerLog(`未捕获异常：${errorMessage(err)}`);
+  });
+  process.on('unhandledRejection', (reason) => {
+    appendServerLog(`未处理 Promise 拒绝：${errorMessage(reason)}`);
+  });
 }
 
 main().catch((err) => {

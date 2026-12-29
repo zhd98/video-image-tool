@@ -1,4 +1,4 @@
-const CACHE = 'ffw-shell-v1';
+const CACHE = 'ffw-shell-v5';
 
 const SHELL = [
   '/',
@@ -13,6 +13,7 @@ const SHELL = [
   '/js/folders.js',
   '/js/views/images.js',
   '/js/views/videos.js',
+  '/js/views/tools.js',
   '/js/views/rename.js',
   '/js/views/engines.js',
   '/js/views/jobs.js',

@@ -10,30 +10,149 @@ export { VIDEO_EXTS };
 export const VIDEO_ENCODERS = {
   h264: {
     id: 'h264',
-    label: 'H.264 (libx264)',
+    label: 'H.264 (CPU libx264)',
     desc: '兼容性最好',
     ffmpeg: 'libx264',
     cap: 'x264',
+    gpu: false,
     defaultCrf: 23,
   },
   h265: {
     id: 'h265',
-    label: 'H.265 (libx265)',
+    label: 'H.265 (CPU libx265)',
     desc: '体积更小，兼容性一般（已加 hvc1 标签）',
     ffmpeg: 'libx265',
     cap: 'x265',
+    gpu: false,
     defaultCrf: 26,
     tag: ['-tag:v', 'hvc1'],
   },
   av1: {
     id: 'av1',
-    label: 'AV1 (SVT-AV1)',
+    label: 'AV1 (CPU SVT-AV1)',
     desc: '压缩率最高，编码较慢（需要 ffmpeg 带 libsvtav1）',
     ffmpeg: 'libsvtav1',
     cap: 'svtav1',
+    gpu: false,
     defaultCrf: 30,
   },
+  h264_nvenc: {
+    id: 'h264_nvenc',
+    label: 'H.264 (NVIDIA GPU NVENC)',
+    desc: 'NVIDIA 显卡硬件加速，极快且几乎不占 CPU',
+    ffmpeg: 'h264_nvenc',
+    cap: 'h264_nvenc',
+    gpu: true,
+    vendor: 'nvenc',
+    defaultCrf: 24,
+  },
+  hevc_nvenc: {
+    id: 'hevc_nvenc',
+    label: 'H.265 (NVIDIA GPU NVENC)',
+    desc: 'NVIDIA 显卡硬件加速 H.265，体积小速度快',
+    ffmpeg: 'hevc_nvenc',
+    cap: 'hevc_nvenc',
+    gpu: true,
+    vendor: 'nvenc',
+    defaultCrf: 26,
+    tag: ['-tag:v', 'hvc1'],
+  },
+  av1_nvenc: {
+    id: 'av1_nvenc',
+    label: 'AV1 (NVIDIA RTX 40+ NVENC)',
+    desc: 'NVIDIA RTX 40 系列硬件 AV1 加速',
+    ffmpeg: 'av1_nvenc',
+    cap: 'av1_nvenc',
+    gpu: true,
+    vendor: 'nvenc',
+    defaultCrf: 28,
+  },
+  h264_qsv: {
+    id: 'h264_qsv',
+    label: 'H.264 (Intel GPU QSV)',
+    desc: 'Intel 核显/独显 QuickSync 硬件加速',
+    ffmpeg: 'h264_qsv',
+    cap: 'h264_qsv',
+    gpu: true,
+    vendor: 'qsv',
+    defaultCrf: 24,
+  },
+  hevc_qsv: {
+    id: 'hevc_qsv',
+    label: 'H.265 (Intel GPU QSV)',
+    desc: 'Intel 核显/独显 H.265 硬件加速',
+    ffmpeg: 'hevc_qsv',
+    cap: 'hevc_qsv',
+    gpu: true,
+    vendor: 'qsv',
+    defaultCrf: 26,
+    tag: ['-tag:v', 'hvc1'],
+  },
+  av1_qsv: {
+    id: 'av1_qsv',
+    label: 'AV1 (Intel Arc QSV)',
+    desc: 'Intel Arc 硬件 AV1 加速',
+    ffmpeg: 'av1_qsv',
+    cap: 'av1_qsv',
+    gpu: true,
+    vendor: 'qsv',
+    defaultCrf: 28,
+  },
+  h264_amf: {
+    id: 'h264_amf',
+    label: 'H.264 (AMD GPU AMF)',
+    desc: 'AMD 显卡硬件加速',
+    ffmpeg: 'h264_amf',
+    cap: 'h264_amf',
+    gpu: true,
+    vendor: 'amf',
+    defaultCrf: 24,
+  },
+  hevc_amf: {
+    id: 'hevc_amf',
+    label: 'H.265 (AMD GPU AMF)',
+    desc: 'AMD 显卡 H.265 硬件加速',
+    ffmpeg: 'hevc_amf',
+    cap: 'hevc_amf',
+    gpu: true,
+    vendor: 'amf',
+    defaultCrf: 26,
+    tag: ['-tag:v', 'hvc1'],
+  },
+  av1_amf: {
+    id: 'av1_amf',
+    label: 'AV1 (AMD RX 7000+ AMF)',
+    desc: 'AMD RX 7000+ 硬件 AV1 加速',
+    ffmpeg: 'av1_amf',
+    cap: 'av1_amf',
+    gpu: true,
+    vendor: 'amf',
+    defaultCrf: 28,
+  },
+  h264_videotoolbox: {
+    id: 'h264_videotoolbox',
+    label: 'H.264 (Apple VideoToolbox)',
+    desc: 'macOS Apple Silicon / Intel 硬件加速',
+    ffmpeg: 'h264_videotoolbox',
+    cap: 'h264_videotoolbox',
+    gpu: true,
+    vendor: 'vt',
+    defaultCrf: 24,
+  },
+  hevc_videotoolbox: {
+    id: 'hevc_videotoolbox',
+    label: 'H.265 (Apple VideoToolbox)',
+    desc: 'macOS H.265 硬件加速',
+    ffmpeg: 'hevc_videotoolbox',
+    cap: 'hevc_videotoolbox',
+    gpu: true,
+    vendor: 'vt',
+    defaultCrf: 26,
+    tag: ['-tag:v', 'hvc1'],
+  },
 };
+
+export const VIDEO_CONTAINERS = ['mp4', 'mkv', 'webm'];
 
 export const PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'];
 
@@ -47,6 +166,18 @@ const AV1_PRESET_MAP = {
   slow: 5,
   slower: 3,
   veryslow: 1,
+};
+
+const NVENC_PRESET_MAP = {
+  ultrafast: 'p1',
+  superfast: 'p2',
+  veryfast: 'p2',
+  faster: 'p3',
+  fast: 'p4',
+  medium: 'p4',
+  slow: 'p5',
+  slower: 'p6',
+  veryslow: 'p7',
 };
 
 export const AUDIO_OPTIONS = ['none', 'copy', '96', '128', '192', '256', '320'];
@@ -159,7 +290,8 @@ export function normalizeVideoOptions(raw, enginesState) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const options = {
     recursive: input.recursive !== false,
-    encoder: ['h264', 'h265', 'av1'].includes(input.encoder) ? input.encoder : 'h264',
+    encoder: Object.prototype.hasOwnProperty.call(VIDEO_ENCODERS, input.encoder) ? input.encoder : 'h264',
+    container: VIDEO_CONTAINERS.includes(input.container) ? input.container : 'mp4',
     crf: intIn(input.crf, 0, 51, 24),
     preset: PRESETS.includes(input.preset) ? input.preset : 'medium',
     targetMb: numIn(input.targetMb, 0, 100000, 0),
@@ -169,6 +301,9 @@ export function normalizeVideoOptions(raw, enginesState) {
     audio: AUDIO_OPTIONS.includes(String(input.audio == null ? '128' : input.audio))
       ? String(input.audio == null ? '128' : input.audio)
       : '128',
+    keepStreams: !!input.keepStreams,
+    hdrToSdr: !!input.hdrToSdr,
+    skipIfLarger: !!input.skipIfLarger,
     outputMode: input.outputMode === 'folder' ? 'folder' : 'inplace',
     outputDir: typeof input.outputDir === 'string' ? input.outputDir.trim() : '',
     deleteOriginal: !!input.deleteOriginal,
@@ -179,6 +314,9 @@ export function normalizeVideoOptions(raw, enginesState) {
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
     concurrency: intIn(input.concurrency, 1, 8, 1),
+    sourceFormats: Array.isArray(input.sourceFormats)
+      ? [...new Set(input.sourceFormats.map((e) => String(e).toLowerCase().replace(/^\./, '')).filter((e) => VIDEO_EXTS.includes(e)))]
+      : [],
   };
 
   const ff = enginesState.engines.ffmpeg;
@@ -190,6 +328,13 @@ export function normalizeVideoOptions(raw, enginesState) {
   }
   if (options.targetMb > 0 && options.audio === 'copy') {
     return { ok: false, error: '按目标大小压缩时不能“复制原音频”，请选择 AAC 码率或移除音频' };
+  }
+
+  if (options.container === 'webm' && !['av1', 'av1_nvenc', 'av1_qsv', 'av1_amf'].includes(options.encoder)) {
+    return {
+      ok: false,
+      error: 'WebM 容器仅支持 AV1 编码器（请改选 AV1 或将输出容器设为 MP4 / MKV）',
+    };
   }
 
   const encoder = VIDEO_ENCODERS[options.encoder];
@@ -209,10 +354,11 @@ export function normalizeVideoOptions(raw, enginesState) {
     );
   }
 
-  return { ok: true, options, encoder, scanExts: VIDEO_EXTS, notes };
+  const scanExts = options.sourceFormats.length ? options.sourceFormats : VIDEO_EXTS;
+  return { ok: true, options, encoder, scanExts, notes };
 }
 
-function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile }) {
+function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads }) {
   const filters = [];
   if (options.maxWidth && options.maxHeight) {
     filters.push(
@@ -224,30 +370,69 @@ function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFi
     filters.push(`scale=w=-2:h='min(${options.maxHeight},ih)'`);
   }
   if (options.fps > 0) filters.push(`fps=${options.fps}`);
+  if (options.hdrToSdr) {
+    filters.push('colorspace=all=bt709:iall=bt2020:fast=1');
+  }
   filters.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
 
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-progress', 'pipe:1', '-nostats'];
+  if (ffmpegThreads > 0 && !encoder.gpu) args.push('-threads', String(ffmpegThreads));
   if (passLogFile) args.push('-passlogfile', passLogFile);
-  args.push('-i', input, '-map', '0:v:0', '-map', '0:a:0?');
+  args.push('-i', input);
+  if (options.keepStreams) {
+    args.push('-map', '0:v:0', '-map', '0:a?', '-map', '0:s?');
+  } else {
+    args.push('-map', '0:v:0', '-map', '0:a:0?');
+  }
   if (filters.length) args.push('-vf', filters.join(','));
 
   args.push('-c:v', encoder.ffmpeg);
-  if (encoder.ffmpeg === 'libsvtav1') {
-    args.push('-preset', String(AV1_PRESET_MAP[options.preset] == null ? 6 : AV1_PRESET_MAP[options.preset]));
-  } else {
+  if (encoder.vendor === 'nvenc') {
+    args.push('-preset', NVENC_PRESET_MAP[options.preset] || 'p4');
+    if (videoKbps != null) {
+      args.push('-rc', 'vbr', '-b:v', `${videoKbps}k`, '-maxrate', `${Math.round(videoKbps * 1.5)}k`);
+    } else {
+      args.push('-rc', 'vbr', '-cq', String(options.crf), '-b:v', '0');
+    }
+  } else if (encoder.vendor === 'qsv') {
     args.push('-preset', options.preset);
-  }
-
-  if (videoKbps != null) {
-    args.push('-b:v', `${videoKbps}k`);
-    if (encoder.ffmpeg === 'libx264') {
-      args.push('-maxrate', `${Math.round(videoKbps * 1.5)}k`, '-bufsize', `${Math.round(videoKbps * 2)}k`);
+    if (videoKbps != null) {
+      args.push('-b:v', `${videoKbps}k`);
+    } else {
+      args.push('-global_quality', String(options.crf));
+    }
+  } else if (encoder.vendor === 'amf') {
+    const q = options.preset === 'slow' || options.preset === 'slower' || options.preset === 'veryslow' ? 'quality' : options.preset === 'ultrafast' || options.preset === 'superfast' || options.preset === 'veryfast' ? 'speed' : 'balanced';
+    args.push('-quality', q);
+    if (videoKbps != null) {
+      args.push('-rc', 'vbr_latency', '-b:v', `${videoKbps}k`);
+    } else {
+      args.push('-rc', 'cqp', '-qp_i', String(options.crf), '-qp_p', String(options.crf));
+    }
+  } else if (encoder.vendor === 'vt') {
+    if (videoKbps != null) {
+      args.push('-b:v', `${videoKbps}k`);
+    } else {
+      const vtQ = Math.max(10, Math.min(95, Math.round(100 - (options.crf / 51) * 85)));
+      args.push('-q:v', String(vtQ));
     }
   } else {
-    args.push('-crf', String(options.crf));
+    if (encoder.ffmpeg === 'libsvtav1') {
+      args.push('-preset', String(AV1_PRESET_MAP[options.preset] == null ? 6 : AV1_PRESET_MAP[options.preset]));
+    } else {
+      args.push('-preset', options.preset);
+    }
+    if (videoKbps != null) {
+      args.push('-b:v', `${videoKbps}k`);
+      if (encoder.ffmpeg === 'libx264') {
+        args.push('-maxrate', `${Math.round(videoKbps * 1.5)}k`, '-bufsize', `${Math.round(videoKbps * 2)}k`);
+      }
+    } else {
+      args.push('-crf', String(options.crf));
+    }
   }
   args.push('-pix_fmt', 'yuv420p');
-  if (encoder.tag) args.push(...encoder.tag);
+  if (encoder.tag && options.container === 'mp4') args.push(...encoder.tag);
 
   if (pass === 1) {
     args.push('-pass', '1', '-an', '-f', 'null', '-');
@@ -255,8 +440,15 @@ function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFi
     if (pass === 2) args.push('-pass', '2');
     if (options.audio === 'none') args.push('-an');
     else if (options.audio === 'copy') args.push('-c:a', 'copy');
+    else if (options.container === 'webm') args.push('-c:a', 'libopus', '-b:a', `${Number(options.audio) || 128}k`);
     else args.push('-c:a', 'aac', '-b:a', `${Number(options.audio) || 128}k`);
-    args.push('-movflags', '+faststart');
+
+    if (options.keepStreams) {
+      if (options.container === 'mkv') args.push('-c:s', 'copy');
+      else if (options.container === 'mp4') args.push('-c:s', 'mov_text');
+      else args.push('-sn');
+    }
+    if (options.container === 'mp4') args.push('-movflags', '+faststart');
     args.push(output);
   }
   return args;
@@ -265,7 +457,7 @@ function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFi
 /**
  * Encode a video file from `input` to `output` (temp path managed by caller).
  */
-export async function compressVideo({ engines, options, encoder, input, output, job, onProgress }) {
+export async function compressVideo({ engines, options, encoder, input, output, job, onProgress, policy }) {
   const probe = await probeVideo(input, engines, job);
   if (job && job.cancelled) throw cancelledError();
 
@@ -307,7 +499,8 @@ export async function compressVideo({ engines, options, encoder, input, output, 
   };
 
   const runPass = async (pass, mapFrac) => {
-    const args = buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile });
+    const ffmpegThreads = policy && policy.ffmpegThreads > 0 ? policy.ffmpegThreads : 0;
+    const args = buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads });
     let lastUs = 0;
     const onStdoutLine = (line) => {
       if (line.startsWith('out_time_us=')) {
@@ -328,7 +521,11 @@ export async function compressVideo({ engines, options, encoder, input, output, 
       }
     };
 
-    const r = await runProcess(engines.ffmpeg.path, args, { job, onStdoutLine });
+    const r = await runProcess(engines.ffmpeg.path, args, {
+      job,
+      onStdoutLine,
+      priority: policy && policy.priority,
+    });
     if (r.killed || (job && job.cancelled)) throw cancelledError();
     if (r.code !== 0) {
       throw new Error(`ffmpeg 视频编码失败：${tailText(r.stderr || r.stdout) || `退出码 ${r.code}`}`);

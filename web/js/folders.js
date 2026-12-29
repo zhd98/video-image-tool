@@ -1,5 +1,5 @@
 import { h, clear, ICON_FOLDER } from './dom.js';
-import { get } from './api.js';
+import { get, post } from './api.js';
 
 function normPath(p) {
   return String(p || '')
@@ -8,7 +8,25 @@ function normPath(p) {
     .toLowerCase();
 }
 
-export function pickFolder({ initial = '', title = '选择文件夹' } = {}) {
+export async function pickFolder({ initial = '', title = '选择文件夹' } = {}) {
+  try {
+    const res = await post('/api/fs/pick', { initial, title });
+    if (res && res.ok && !res.fallback) {
+      return res.cancelled ? null : res.path || null;
+    }
+  } catch {
+    /* fall back to web modal */
+  }
+  return pickFolderModal({ initial, title });
+}
+
+export async function pickFiles({ initial = '', title = '选择文件', multiple = true, filter = 'all' } = {}) {
+  const res = await post('/api/fs/pick-files', { initial, title, multiple, filter });
+  if (!res || !res.ok || res.cancelled) return [];
+  return Array.isArray(res.paths) ? res.paths : [];
+}
+
+function pickFolderModal({ initial = '', title = '选择文件夹' } = {}) {
   return new Promise((resolve) => {
     let data = null;
     let closed = false;

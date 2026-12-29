@@ -112,17 +112,38 @@ async function ensureLogDir() {
   }
 }
 
+const MAX_LOG_BYTES = 10 * 1024 * 1024;
+let logWriteCount = 0;
+
+async function rotateIfLarge(filePath) {
+  logWriteCount++;
+  if (logWriteCount % 200 !== 1) return;
+  try {
+    const st = await fsp.stat(filePath);
+    if (st && st.size > MAX_LOG_BYTES) {
+      await fsp.rm(`${filePath}.1`, { force: true }).catch(() => {});
+      await fsp.rename(filePath, `${filePath}.1`).catch(() => {});
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function appendServerLog(line) {
   const text = `[${new Date().toISOString()}] ${line}\n`;
+  const target = path.join(LOG_DIR, 'server.log');
   ensureLogDir()
-    .then(() => fsp.appendFile(path.join(LOG_DIR, 'server.log'), text, 'utf8'))
+    .then(() => rotateIfLarge(target))
+    .then(() => fsp.appendFile(target, text, 'utf8'))
     .catch(() => {});
 }
 
 export function logOperation(obj) {
   const entry = { time: new Date().toISOString(), ...obj };
+  const target = path.join(LOG_DIR, 'operations.log');
   ensureLogDir()
-    .then(() => fsp.appendFile(path.join(LOG_DIR, 'operations.log'), JSON.stringify(entry) + '\n', 'utf8'))
+    .then(() => rotateIfLarge(target))
+    .then(() => fsp.appendFile(target, JSON.stringify(entry) + '\n', 'utf8'))
     .catch(() => {});
 }
 

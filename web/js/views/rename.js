@@ -1,5 +1,5 @@
 import { h, clear, withBusy, toast, fmtBytes, statusBadge, statusLabel } from '../dom.js';
-import { post } from '../api.js';
+import { get, post } from '../api.js';
 import {
   loadSaved,
   saveState,
@@ -252,7 +252,17 @@ export function viewRename(container) {
           h('code', null, '{index:3}'),
           ' 三位序号 ',
           h('code', null, '{date}'),
-          ' 日期 ',
+          ' 今天日期 ',
+          h('code', null, '{mtime_date}'),
+          ' 文件修改日期 ',
+          h('code', null, '{res}'),
+          ' 分辨率(宽x高) ',
+          h('code', null, '{width}'),
+          '/',
+          h('code', null, '{height}'),
+          ' ',
+          h('code', null, '{codec}'),
+          ' 编码 ',
           h('code', null, '{parent}'),
           ' 上级目录名'
         ),
@@ -437,6 +447,7 @@ export function viewRename(container) {
         summaryBox.append(h('div', { class: 'scan-result' }, ...lines));
         previewData = null;
         applyBtn.disabled = true;
+        refreshUndoState();
       } catch (err) {
         showError(err.message || String(err));
         toast(err.message || '重命名失败', 'error');
@@ -447,6 +458,36 @@ export function viewRename(container) {
   const previewBtn = h('button', { type: 'button', class: 'btn btn-outline' }, '预览重命名');
   previewBtn.addEventListener('click', doPreview);
 
+  const undoBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '撤销上次重命名');
+  undoBtn.hidden = true;
+  async function refreshUndoState() {
+    try {
+      const r = await get('/api/rename/undo-info');
+      if (r && r.undo && r.undo.count) {
+        undoBtn.hidden = false;
+        undoBtn.textContent = `撤销上次重命名（${r.undo.count} 个文件）`;
+      } else {
+        undoBtn.hidden = true;
+      }
+    } catch {
+      undoBtn.hidden = true;
+    }
+  }
+  undoBtn.addEventListener('click', async () => {
+    if (!window.confirm('确定将上一次批量重命名的所有文件还原为原文件名吗？')) return;
+    await withBusy(undoBtn, async () => {
+      try {
+        const r = await post('/api/rename/undo', {});
+        toast(`已撤销并还原 ${r.restored} 个文件`, 'ok');
+        refreshUndoState();
+      } catch (err) {
+        showError(err.message || String(err));
+        toast(err.message || '撤销失败', 'error');
+      }
+    });
+  });
+  refreshUndoState();
+
   const actionCard = h(
     'section',
     { class: 'card' },
@@ -454,9 +495,9 @@ export function viewRename(container) {
     h(
       'div',
       { class: 'card-desc' },
-      '先预览再应用：预览只读取不修改文件；应用采用两阶段临时改名，可处理互换/链式改名并检测重名与目标已存在冲突。'
+      '先预览再应用：预览只读取不修改文件；应用采用两阶段临时改名，可处理互换/链式改名并支持一键撤销上次重命名。'
     ),
-    h('div', { class: 'action-bar' }, h('div', { class: 'btn-row' }, previewBtn, applyBtn), h('div', { class: 'hint' }, '重命名操作会记录到 data/logs/operations.log')),
+    h('div', { class: 'action-bar' }, h('div', { class: 'btn-row' }, previewBtn, applyBtn, undoBtn), h('div', { class: 'hint' }, '重命名操作会记录到 data/logs/operations.log')),
     summaryBox,
     resultsBox
   );

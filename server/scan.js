@@ -1,9 +1,10 @@
 import path from 'node:path';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
+import { runProcess } from './proc.js';
 import { isWindows, isMac, statSafe } from './util.js';
 
-export const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'avif'];
+export const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff'];
 export const VIDEO_EXTS = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', '3gp'];
 
 export const FORMAT_TO_EXTS = {
@@ -11,6 +12,11 @@ export const FORMAT_TO_EXTS = {
   png: ['png'],
   webp: ['webp'],
   avif: ['avif'],
+  jxl: ['jxl'],
+  gif: ['gif'],
+  heic: ['heic', 'heif'],
+  bmp: ['bmp'],
+  tiff: ['tif', 'tiff'],
 };
 
 export const EXT_TO_FORMAT = {
@@ -19,6 +25,13 @@ export const EXT_TO_FORMAT = {
   png: 'png',
   webp: 'webp',
   avif: 'avif',
+  jxl: 'jxl',
+  gif: 'gif',
+  heic: 'heic',
+  heif: 'heic',
+  bmp: 'bmp',
+  tif: 'tiff',
+  tiff: 'tiff',
 };
 
 export function formatFromExt(ext) {
@@ -204,4 +217,352 @@ export function buildExcludePaths(opts, sourceFolder) {
     if (!pathIsInside(source, data)) list.push(data);
   }
   return list;
+}
+
+/**
+ * Open the native OS folder picker dialog and return the chosen absolute path.
+ */
+export async function pickNativeFolder({ initial = '', title = '选择文件夹' } = {}) {
+  let initDir = typeof initial === 'string' ? initial.trim() : '';
+  if (initDir) {
+    const st = await statSafe(initDir);
+    if (!st || !st.isDirectory()) initDir = '';
+  }
+
+  if (isWindows) {
+    const safeTitle = String(title || '选择文件夹').replace(/'/g, "''");
+    const safeInit = initDir.replace(/'/g, "''");
+    // Use standard WinForms OpenFileDialog in folder-selection mode to display
+    // the modern Windows Explorer dialog (with address bar and Quick Access).
+    const psScript = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '[System.Windows.Forms.Application]::EnableVisualStyles()',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+      '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+      '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+      '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+      '$owner.Opacity = 0',
+      '$owner.ShowInTaskbar = $false',
+      '$owner.Show()',
+      '$owner.Activate()',
+      '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+      `$dlg.Title = '${safeTitle}'`,
+      '$dlg.ValidateNames = $false',
+      '$dlg.CheckFileExists = $false',
+      '$dlg.CheckPathExists = $true',
+      "$dlg.FileName = 'Folder Selection.'",
+      "$dlg.Filter = 'Folders|*.this_extension_does_not_exist'",
+      safeInit ? `$dlg.InitialDirectory = '${safeInit}'` : '',
+      '$res = $dlg.ShowDialog($owner)',
+      '$owner.Close()',
+      '$owner.Dispose()',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output ([System.IO.Path]::GetDirectoryName($dlg.FileName)) }',
+    ]
+      .filter(Boolean)
+      .join('; ');
+
+    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
+      timeoutMs: 120000,
+    });
+    if (r.spawnError || (r.code !== 0 && !r.stdout.trim())) {
+      return { ok: false, fallback: true, error: r.spawnError || r.stderr || '无法打开系统文件夹选择器' };
+    }
+    const chosen = r.stdout.trim();
+    if (!chosen) return { ok: true, cancelled: true, path: null };
+    return { ok: true, cancelled: false, path: path.resolve(chosen) };
+  }
+
+  if (isMac) {
+    const safeTitle = String(title || '选择文件夹').replace(/"/g, '\\"');
+    const locPart = initDir ? ` default location POSIX file "${initDir.replace(/"/g, '\\"')}"` : '';
+    const script = `POSIX path of (choose folder with prompt "${safeTitle}"${locPart})`;
+    const r = await runProcess('osascript', ['-e', script], { timeoutMs: 120000 });
+    if (r.spawnError) return { ok: false, fallback: true, error: r.spawnError };
+    if (r.code !== 0) {
+      if (/User canceled|-128/i.test(r.stderr)) return { ok: true, cancelled: true, path: null };
+      return { ok: false, fallback: true, error: r.stderr || '无法打开系统文件夹选择器' };
+    }
+    const chosen = r.stdout.trim().replace(/\/+$/, '') || '/';
+    return { ok: true, cancelled: false, path: chosen };
+  }
+
+  // Linux: try zenity, then kdialog
+  const zenityArgs = ['--file-selection', '--directory', `--title=${title || '选择文件夹'}`];
+  if (initDir) zenityArgs.push(`--filename=${initDir.endsWith('/') ? initDir : initDir + '/'}`);
+  let r = await runProcess('zenity', zenityArgs, { timeoutMs: 120000 });
+  if (!r.spawnError) {
+    if (r.code === 0 && r.stdout.trim()) {
+      return { ok: true, cancelled: false, path: path.resolve(r.stdout.trim()) };
+    }
+    if (r.code === 1) return { ok: true, cancelled: true, path: null };
+  }
+
+  const kArgs = ['--getexistingdirectory', initDir || os.homedir(), '--title', title || '选择文件夹'];
+  r = await runProcess('kdialog', kArgs, { timeoutMs: 120000 });
+  if (!r.spawnError) {
+    if (r.code === 0 && r.stdout.trim()) {
+      return { ok: true, cancelled: false, path: path.resolve(r.stdout.trim()) };
+    }
+    if (r.code === 1) return { ok: true, cancelled: true, path: null };
+  }
+
+  return { ok: false, fallback: true, error: '未找到 zenity 或 kdialog，已回退到网页目录浏览器' };
+}
+
+/**
+ * Open native OS file picker (single or multi-select) and return absolute paths.
+ */
+export async function pickNativeFiles({ initial = '', title = '选择文件', multiple = true, filter = 'all' } = {}) {
+  let initDir = typeof initial === 'string' ? initial.trim() : '';
+  if (initDir) {
+    const st = await statSafe(initDir);
+    if (st && st.isFile()) initDir = path.dirname(initDir);
+    else if (!st || !st.isDirectory()) initDir = '';
+  }
+
+  const filterMap = {
+    image: 'Image Files|*.jpg;*.jpeg;*.png;*.webp;*.avif;*.gif;*.heic;*.heif;*.bmp;*.tif;*.tiff|All Files|*.*',
+    video: 'Video Files|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.m4v;*.ts;*.flv;*.wmv;*.mpg;*.mpeg;*.3gp|All Files|*.*',
+    all: 'All Files|*.*',
+  };
+  const winFilter = filterMap[filter] || filterMap.all;
+
+  if (isWindows) {
+    const safeTitle = String(title || '选择文件').replace(/'/g, "''");
+    const safeInit = initDir.replace(/'/g, "''");
+    const psScript = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '[System.Windows.Forms.Application]::EnableVisualStyles()',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+      '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+      '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+      '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+      '$owner.Opacity = 0',
+      '$owner.ShowInTaskbar = $false',
+      '$owner.Show()',
+      '$owner.Activate()',
+      '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+      `$dlg.Title = '${safeTitle}'`,
+      `$dlg.Multiselect = ${multiple ? '$true' : '$false'}`,
+      `$dlg.Filter = '${winFilter}'`,
+      safeInit ? `$dlg.InitialDirectory = '${safeInit}'` : '',
+      '$res = $dlg.ShowDialog($owner)',
+      '$owner.Close()',
+      '$owner.Dispose()',
+      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.FileNames | ForEach-Object { Write-Output $_ } }',
+    ]
+      .filter(Boolean)
+      .join('; ');
+
+    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
+      timeoutMs: 120000,
+    });
+    if (r.spawnError || (r.code !== 0 && !r.stdout.trim())) {
+      return { ok: false, error: r.spawnError || r.stderr || '无法打开系统文件选择器' };
+    }
+    const paths = r.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((p) => path.resolve(p));
+    if (!paths.length) return { ok: true, cancelled: true, paths: [] };
+    return { ok: true, cancelled: false, paths };
+  }
+
+  if (isMac) {
+    const safeTitle = String(title || '选择文件').replace(/"/g, '\\"');
+    const mult = multiple ? ' with multiple selections allowed' : '';
+    const script = `
+      set picked to choose file with prompt "${safeTitle}"${mult}
+      if class of picked is list then
+        set out to ""
+        repeat with f in picked
+          set out to out & POSIX path of f & linefeed
+        end repeat
+        return out
+      else
+        return POSIX path of picked
+      end if
+    `;
+    const r = await runProcess('osascript', ['-e', script], { timeoutMs: 120000 });
+    if (r.spawnError) return { ok: false, error: r.spawnError };
+    if (r.code !== 0) {
+      if (/User canceled|-128/i.test(r.stderr)) return { ok: true, cancelled: true, paths: [] };
+      return { ok: false, error: r.stderr || '无法打开系统文件选择器' };
+    }
+    const paths = r.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return { ok: true, cancelled: !paths.length, paths };
+  }
+
+  const args = ['--file-selection', `--title=${title || '选择文件'}`];
+  if (multiple) args.push('--multiple', '--separator=\n');
+  const r = await runProcess('zenity', args, { timeoutMs: 120000 });
+  if (!r.spawnError) {
+    if (r.code === 1) return { ok: true, cancelled: true, paths: [] };
+    if (r.code === 0) {
+      const paths = r.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((p) => path.resolve(p));
+      return { ok: true, cancelled: !paths.length, paths };
+    }
+  }
+  return { ok: false, error: '当前系统不支持原生文件选择器' };
+}
+
+/**
+ * Open a directory in the OS file manager (Explorer / Finder / xdg-open).
+ */
+export async function openFolderInOs(dirPath) {
+  const abs = path.resolve(String(dirPath || '').trim());
+  const st = await statSafe(abs);
+  if (!st) return { ok: false, error: '路径不存在' };
+  const target = st.isDirectory() ? abs : path.dirname(abs);
+  if (isWindows) {
+    await runProcess('explorer.exe', [target], { timeoutMs: 5000 }).catch(() => {});
+    return { ok: true };
+  }
+  if (isMac) {
+    await runProcess('open', [target], { timeoutMs: 5000 }).catch(() => {});
+    return { ok: true };
+  }
+  await runProcess('xdg-open', [target], { timeoutMs: 5000 }).catch(() => {});
+  return { ok: true };
+}
+
+/**
+ * Compute recursive file count and byte size of a directory.
+ */
+export async function getDirStats(dirPath) {
+  const root = path.resolve(dirPath);
+  let files = 0;
+  let bytes = 0;
+  async function walk(d) {
+    let entries;
+    try {
+      entries = await fsp.readdir(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) {
+        await walk(full);
+      } else if (ent.isFile()) {
+        const st = await statSafe(full);
+        if (st) {
+          files++;
+          bytes += st.size;
+        }
+      }
+    }
+  }
+  await walk(root);
+  return { path: root, files, bytes };
+}
+
+/**
+ * Check available disk space (bytes) at a given path using Node's fs.statfs (Node >= 18.15).
+ */
+export async function getDiskFreeBytes(targetPath) {
+  try {
+    let check = path.resolve(targetPath);
+    while (!(await statSafe(check))) {
+      const parent = path.dirname(check);
+      if (parent === check) break;
+      check = parent;
+    }
+    if (typeof fsp.statfs === 'function') {
+      const s = await fsp.statfs(check);
+      return Number(s.bavail) * Number(s.bsize);
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+let cachedSystemFonts = null;
+
+/**
+ * List installed system font family names (cached in memory).
+ */
+export async function listSystemFonts() {
+  if (cachedSystemFonts) return cachedSystemFonts;
+
+  let names = [];
+  if (isWindows) {
+    const ps = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Drawing',
+      '(New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }',
+    ].join('; ');
+    const r = await runProcess('powershell.exe', ['-NoProfile', '-Command', ps], { timeoutMs: 12000 });
+    if (r.code === 0 && r.stdout) {
+      names = r.stdout
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !s.startsWith('@'));
+    }
+  } else if (isMac) {
+    const r = await runProcess('sh', ['-c', 'fc-list : family 2>/dev/null || ls /System/Library/Fonts /Library/Fonts "$HOME/Library/Fonts" 2>/dev/null'], { timeoutMs: 8000 });
+    if (r.stdout) {
+      names = r.stdout
+        .split(/\r?\n/)
+        .flatMap((line) => line.split(','))
+        .map((s) => s.trim().replace(/\.(ttf|otf|ttc|dfont)$/i, ''))
+        .filter(Boolean);
+    }
+  } else {
+    const r = await runProcess('fc-list', [':', 'family'], { timeoutMs: 8000 });
+    if (r.code === 0 && r.stdout) {
+      names = r.stdout
+        .split(/\r?\n/)
+        .flatMap((line) => line.split(','))
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+
+  const unique = [...new Set(names)].sort((a, b) => a.localeCompare(b, 'zh-CN', { sensitivity: 'base' }));
+
+  const PREFERRED_RE = [
+    /^HarmonyOS Sans/i,
+    /^MiSans/i,
+    /^OPPO Sans/i,
+    /^PingFang/i,
+    /^Noto Sans (SC|CJK)/i,
+    /^Source Han Sans/i,
+    /^思源黑体/,
+    /^LXGW WenKai/i,
+    /^霞鹜文楷/,
+    /^Sarasa/i,
+    /^更纱黑体/,
+    /^Microsoft YaHei UI$/i,
+    /^Microsoft YaHei$/i,
+    /^微软雅黑/,
+    /^Segoe UI Variable/i,
+    /^Segoe UI$/i,
+    /^Inter$/i,
+    /^DengXian$/i,
+    /^等线/,
+  ];
+  const recommended = [];
+  const others = [];
+  for (const f of unique) {
+    if (PREFERRED_RE.some((re) => re.test(f))) recommended.push(f);
+    else others.push(f);
+  }
+
+  cachedSystemFonts = { recommended, all: unique, others };
+  return cachedSystemFonts;
 }

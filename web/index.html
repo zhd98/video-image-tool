@@ -10,6 +10,16 @@
   <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ffw:theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+        var f = localStorage.getItem('ffw:font');
+        if (f) document.documentElement.style.setProperty('--sans', '"' + f.replace(/"/g, '') + '", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif');
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <div id="app">
@@ -23,11 +33,13 @@
       <nav class="topnav" id="topnav" aria-label="主导航">
         <a href="#/images" data-route="images">图片压缩</a>
         <a href="#/videos" data-route="videos">视频压缩</a>
+        <a href="#/tools" data-route="tools">媒体工具</a>
         <a href="#/rename" data-route="rename">批量重命名</a>
         <a href="#/engines" data-route="engines">引擎与设置</a>
         <a href="#/jobs" data-route="jobs">任务</a>
       </nav>
       <div class="engine-chips" id="engine-chips"></div>
+      <div class="topbar-controls" id="topbar-controls"></div>
     </header>
 
     <main id="view" class="view" tabindex="-1"></main>

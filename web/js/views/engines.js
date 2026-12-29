@@ -1,8 +1,8 @@
 import { h, clear, withBusy, toast, fmtBytes } from '../dom.js';
 import { post, get } from '../api.js';
-import { store, setStatus } from '../store.js';
+import { store, setStatus, requestNotifyPermission } from '../store.js';
 import { pickFolder } from '../folders.js';
-import { field, textInput, folderField, rememberFolder } from '../shared.js';
+import { field, textInput, numberInput, checkbox, select, folderField, rememberFolder } from '../shared.js';
 
 const PLATFORM_LABEL = {
   win32: 'Windows',
@@ -16,40 +16,84 @@ const ENGINE_META = [
     name: 'ffmpeg',
     desc: '视频压缩必需；图片后端支持 JPEG/PNG/WebP（WebP 取决于构建是否带 libwebp），PNG 为无损压缩。',
     pathLabel: 'ffmpeg 路径或所在文件夹',
+    downloadUrl: 'https://ffmpeg.org/download.html',
   },
   {
     key: 'ffprobe',
     name: 'ffprobe',
     desc: '读取视频分辨率、时长、帧率；推荐与 ffmpeg 一起安装（同目录会自动发现）。没有 ffprobe 时会用 ffmpeg 解析信息。',
     pathLabel: 'ffprobe 路径或所在文件夹',
+    downloadUrl: 'https://ffmpeg.org/download.html',
   },
   {
     key: 'magick',
     name: 'ImageMagick',
     desc: '可选图片后端。命令为 magick（旧版 ImageMagick 也支持 convert，自动尝试）；格式多但整体偏慢，无损支持 PNG/WebP。',
     pathLabel: 'ImageMagick 路径或所在文件夹',
+    downloadUrl: 'https://imagemagick.org/script/download.php',
   },
   {
     key: 'cwebp',
     name: 'cwebp',
     desc: '可选 WebP 专用编码器（libwebp 工具集）。仅输出 WebP，压缩效果好；缩放只支持单边（同时填写宽高时以宽度为准）。',
     pathLabel: 'cwebp 路径或所在文件夹',
+    downloadUrl: 'https://developers.google.com/speed/webp/download',
   },
   {
     key: 'pngquant',
     name: 'pngquant',
     desc: '可选 PNG 有损调色板量化工具，压缩效果强。仅处理 PNG；本身不支持缩放，填写缩放时会自动借助 ffmpeg 预处理。',
     pathLabel: 'pngquant 路径或所在文件夹',
+    downloadUrl: 'https://pngquant.org/',
+  },
+  {
+    key: 'cjpegli',
+    name: 'Jpegli (cjpegli)',
+    desc: '特种引擎（libjxl 工具集内含）：Google 新一代 JPEG 编码器，100% 兼容普通 JPG，同画质比传统 JPG 小 20~35%，适合相册兼容归档。',
+    pathLabel: 'cjpegli 路径或所在文件夹',
+    downloadUrl: 'https://github.com/libjxl/libjxl/releases',
+  },
+  {
+    key: 'cjxl',
+    name: 'JPEG XL (cjxl)',
+    desc: '特种引擎（libjxl 工具集内含）：下一代归档图片格式，支持极高压缩比有损编码，或对原 JPG 无损再压省 ~20% 空间。',
+    pathLabel: 'cjxl 路径或所在文件夹',
+    downloadUrl: 'https://github.com/libjxl/libjxl/releases',
+  },
+  {
+    key: 'avifenc',
+    name: 'libavif (avifenc)',
+    desc: '特种引擎：AVIF 官方专业编码器，适合网页图片与手机相册的极限省空间归档（体积显著小于 JPG/WebP）。',
+    pathLabel: 'avifenc 路径或所在文件夹',
+    downloadUrl: 'https://github.com/AOMediaCodec/libavif/releases',
+  },
+  {
+    key: 'oxipng',
+    name: 'oxipng',
+    desc: '特种引擎：Rust 编写的多线程无损 PNG 优化器，不损失任何画质即可深度压缩 PNG 文件体积。',
+    pathLabel: 'oxipng 路径或所在文件夹',
+    downloadUrl: 'https://github.com/shssoichiro/oxipng/releases',
   },
 ];
 
-const FORMAT_LABEL = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP', avif: 'AVIF' };
+const FORMAT_LABEL = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP', avif: 'AVIF', jxl: 'JXL', gif: 'GIF' };
 
 export function viewEngines(container) {
   let status = store.status;
+  const defaultPerf = {
+    mode: 'auto',
+    nightStart: '23:00',
+    nightEnd: '07:00',
+    dayConcurrency: 1,
+    nightConcurrency: 4,
+    dayThreads: 2,
+    nightThreads: 0,
+  };
   let draft = {
     engines: { ...(status.config.engines || {}) },
     recycleDir: status.config.recycleDir || '',
+    autoShutdownOnClose: status.config.autoShutdownOnClose !== false,
+    performance: { ...defaultPerf, ...(status.config.performance || {}) },
   };
 
   function render() {
@@ -169,14 +213,25 @@ export function viewEngines(container) {
       if (meta.key === 'ffmpeg') {
         const enc = eng.encoders || {};
         const items = [
-          ['x264', 'H.264 (libx264)', true],
-          ['x265', 'H.265 (libx265)', true],
-          ['svtav1', 'AV1 (libsvtav1)', true],
-          ['libwebp', 'WebP (libwebp)', true],
+          ['x264', 'CPU H.264', true],
+          ['x265', 'CPU H.265', true],
+          ['svtav1', 'CPU AV1', true],
+          ['libwebp', 'WebP', true],
+          ['h264_nvenc', 'GPU NVENC H.264', false],
+          ['hevc_nvenc', 'GPU NVENC H.265', false],
+          ['av1_nvenc', 'GPU NVENC AV1', false],
+          ['h264_qsv', 'GPU Intel QSV H.264', false],
+          ['hevc_qsv', 'GPU Intel QSV H.265', false],
+          ['av1_qsv', 'GPU Intel QSV AV1', false],
+          ['h264_amf', 'GPU AMD AMF H.264', false],
+          ['hevc_amf', 'GPU AMD AMF H.265', false],
+          ['av1_amf', 'GPU AMD AMF AV1', false],
+          ['h264_videotoolbox', 'GPU Apple H.264', false],
+          ['hevc_videotoolbox', 'GPU Apple H.265', false],
         ];
-        for (const [cap, label] of items) {
+        for (const [cap, label, showMissing] of items) {
           if (enc[cap]) caps.push(h('span', { class: 'tag good' }, label));
-          else if (eng.available) caps.push(h('span', { class: 'tag' }, `无 ${label}`));
+          else if (eng.available && showMissing) caps.push(h('span', { class: 'tag' }, `无 ${label}`));
         }
       }
       if (meta.key === 'magick' && eng.available) {
@@ -186,13 +241,28 @@ export function viewEngines(container) {
         }
       }
 
+      const dlLink = meta.downloadUrl
+        ? h(
+            'a',
+            {
+              class: 'btn btn-ghost btn-sm',
+              href: meta.downloadUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              title: `前往 ${meta.name} 官方下载页面`,
+            },
+            '官方下载 ↗'
+          )
+        : null;
+
       const cardChildren = [
         h(
           'div',
           { class: 'engine-head' },
           h('h3', null, meta.name),
           h('span', { class: `badge ${eng.available ? 'ok' : 'muted'}` }, eng.available ? '可用' : '未检测到'),
-          eng.available && eng.version ? h('span', { class: 'badge muted' }, eng.version) : null
+          eng.available && eng.version ? h('span', { class: 'badge muted' }, eng.version) : null,
+          dlLink
         ),
         eng.available
           ? h(
@@ -245,7 +315,7 @@ export function viewEngines(container) {
       h(
         'div',
         { class: 'card-desc' },
-        '自动选择顺序：sharp → cwebp → pngquant → magick → ffmpeg，取第一个可用且满足当前格式/无损/缩放条件的后端；在图片压缩页也可以手动指定任意可用后端。'
+        '自动选择顺序：sharp → cwebp → pngquant → cjpegli → cjxl → avifenc → oxipng → magick → ffmpeg，取第一个可用且满足当前格式/无损/缩放条件的后端；在图片压缩页也可以手动指定任意可用后端。'
       ),
       h(
         'div',
@@ -272,6 +342,150 @@ export function viewEngines(container) {
       )
     );
 
+    /* ---------- performance & lifecycle ---------- */
+
+    const perfState = status.performanceState || {};
+    const autoShutdownChk = checkbox({
+      label: '关闭所有前端窗口时自动停止后端服务与压缩程序',
+      checked: draft.autoShutdownOnClose,
+      onChange: (v) => {
+        draft.autoShutdownOnClose = v;
+      },
+    });
+
+    const perfModeSel = select({
+      value: draft.performance.mode,
+      options: [
+        { value: 'auto', label: '自动分时段（推荐：白天低打扰，夜间高强度）' },
+        { value: 'low', label: '始终低占用后台模式（低并发 + 限制线程 + 低进程优先级）' },
+        { value: 'normal', label: '均衡模式（按每个任务自身设置的并发数运行）' },
+        { value: 'high', label: '始终高强度全速模式' },
+      ],
+      onChange: (v) => {
+        draft.performance.mode = v;
+      },
+    });
+
+    const nightStartInput = textInput({
+      value: draft.performance.nightStart,
+      placeholder: '23:00',
+      mono: true,
+      onInput: (v) => {
+        draft.performance.nightStart = v;
+      },
+    });
+    const nightEndInput = textInput({
+      value: draft.performance.nightEnd,
+      placeholder: '07:00',
+      mono: true,
+      onInput: (v) => {
+        draft.performance.nightEnd = v;
+      },
+    });
+    const dayConcInput = numberInput({
+      value: draft.performance.dayConcurrency,
+      min: 1,
+      max: 16,
+      onInput: (v) => {
+        draft.performance.dayConcurrency = v === '' ? 1 : v;
+      },
+    });
+    const dayThreadsInput = numberInput({
+      value: draft.performance.dayThreads,
+      min: 0,
+      max: 64,
+      onInput: (v) => {
+        draft.performance.dayThreads = v === '' ? 0 : v;
+      },
+    });
+    const nightConcInput = numberInput({
+      value: draft.performance.nightConcurrency,
+      min: 1,
+      max: 16,
+      onInput: (v) => {
+        draft.performance.nightConcurrency = v === '' ? 4 : v;
+      },
+    });
+    const nightThreadsInput = numberInput({
+      value: draft.performance.nightThreads,
+      min: 0,
+      max: 64,
+      onInput: (v) => {
+        draft.performance.nightThreads = v === '' ? 0 : v;
+      },
+    });
+
+    const shortcutBtn =
+      status.platform === 'win32'
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-ghost',
+              onClick: async () => {
+                await withBusy(shortcutBtn, async () => {
+                  try {
+                    const r = await post('/api/shortcut', {});
+                    toast(`已在项目目录生成快捷方式：${r.message || 'FFmpeg 管理台.lnk'}`, 'ok');
+                  } catch (err) {
+                    toast(err.message || '创建快捷方式失败', 'error');
+                  }
+                });
+              },
+            },
+            '生成启动图标快捷方式'
+          )
+        : null;
+
+    const notifyBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost',
+        onClick: async () => {
+          const perm = await requestNotifyPermission();
+          if (perm === 'granted') toast('已开启任务完成桌面通知', 'ok');
+          else if (perm === 'unsupported') toast('当前浏览器不支持桌面通知', 'warn');
+          else toast('未授予通知权限，可在浏览器地址栏左侧开启', 'warn');
+        },
+      },
+      typeof Notification !== 'undefined' && Notification.permission === 'granted' ? '桌面通知已开启 ✓' : '开启任务完成桌面通知'
+    );
+
+    const scheduleCard = h(
+      'section',
+      { class: 'card' },
+      h(
+        'div',
+        { class: 'card-title' },
+        h('h2', null, '后台运行、资源占用与 PWA 启动'),
+        perfState.label ? h('span', { class: 'badge ok' }, `当前：${perfState.label}`) : null
+      ),
+      h(
+        'div',
+        { class: 'grid-fields' },
+        field('调度策略', perfModeSel, '长耗时批量任务每 30 秒自动检测时段并动态升降并发与进程优先级；任务期间自动启用浏览器防息屏 WakeLock', 'span-2'),
+        field('夜间高强度开始时间', nightStartInput, '24 小时制 HH:MM，例如 23:00'),
+        field('夜间高强度结束时间', nightEndInput, '24 小时制 HH:MM，例如 07:00'),
+        field('白天/低打扰最大并发', dayConcInput, '1–16，建议 1（配合低进程优先级，不抢占前台）'),
+        field('白天/低打扰线程上限', dayThreadsInput, '传递给 ffmpeg/sharp 的线程数（0 = 自动，建议 1–2）'),
+        field('夜间/高强度最大并发', nightConcInput, '1–16，建议 2–4（视频）或 4–8（图片）'),
+        field('夜间/高强度线程上限', nightThreadsInput, '0 = 不限制（跑满 CPU）'),
+        h(
+          'div',
+          { class: 'field span-2' },
+          autoShutdownChk.el,
+          h('div', { class: 'field-hint' }, '开启后，关闭全部应用窗口（等待约 6 秒防刷新误判）会自动终止压缩子进程并退出后端；运行中任务关闭前会二次确认防误触')
+        ),
+        h(
+          'div',
+          { class: 'field span-2' },
+          h('div', { class: 'btn-row' }, shortcutBtn, notifyBtn),
+          h('div', { class: 'field-hint' }, '在项目根目录生成“FFmpeg 管理台.lnk”图标，双击即可静默启动后端并打开独立 PWA 窗口')
+        )
+      )
+    );
+
     /* ---------- recycle + logs ---------- */
 
     const recycleField = folderField({
@@ -283,6 +497,54 @@ export function viewEngines(container) {
       },
     });
 
+    const recycleStatsEl = h('div', { class: 'note-line' }, '正在统计回收目录大小…');
+    const loadRecycleStats = async () => {
+      try {
+        const r = await get('/api/recycle/info');
+        recycleStatsEl.textContent = `当前回收目录：${r.files || 0} 个文件，共占用 ${fmtBytes(r.bytes || 0)}`;
+      } catch {
+        recycleStatsEl.textContent = '无法读取回收目录统计';
+      }
+    };
+    loadRecycleStats();
+
+    const openRecycleBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost btn-sm',
+        onClick: async () => {
+          try {
+            await post('/api/fs/open', { path: draft.recycleDir || status.config.defaultRecycleDir });
+          } catch (err) {
+            toast(err.message || '无法打开目录', 'error');
+          }
+        },
+      },
+      '打开回收目录'
+    );
+
+    const clearRecycleBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-danger-ghost btn-sm',
+        onClick: async () => {
+          if (!window.confirm('确定永久清空回收目录内的所有原文件吗？此操作不可恢复！')) return;
+          await withBusy(clearRecycleBtn, async () => {
+            try {
+              const r = await post('/api/recycle/clear', {});
+              recycleStatsEl.textContent = `当前回收目录：${r.files || 0} 个文件，共占用 ${fmtBytes(r.bytes || 0)}`;
+              toast('回收目录已清空', 'ok');
+            } catch (err) {
+              toast(err.message || '清空失败', 'error');
+            }
+          });
+        },
+      },
+      '一键清空回收目录'
+    );
+
     const logsCard = h(
       'section',
       { class: 'card' },
@@ -292,14 +554,14 @@ export function viewEngines(container) {
         { class: 'grid-fields' },
         field(
           '回收目录',
-          recycleField.el,
+          h('div', null, recycleField.el, recycleStatsEl, h('div', { class: 'btn-row', style: 'margin-top:8px' }, openRecycleBtn, clearRecycleBtn)),
           h('div', null, '勾选“移到回收目录”时，原文件会按 ', h('code', null, '<回收目录>/<任务ID>/<相对路径>'), ' 存放。留空使用默认：', h('code', null, status.config.defaultRecycleDir))
         ),
         h(
           'div',
           { class: 'field' },
-          h('div', { class: 'field-label' }, '日志位置'),
-          h('div', { class: 'field-hint' }, '服务日志：', h('code', null, 'data/logs/server.log'), '；操作日志（压缩/删除/回收/重命名）：', h('code', null, 'data/logs/operations.log'))
+          h('div', { class: 'field-label' }, '日志位置（自动 10MB 轮转）'),
+          h('div', { class: 'field-hint' }, '服务日志：', h('code', null, 'data/logs/server.log'), '；操作日志（压缩/删除/回收/重命名/工具）：', h('code', null, 'data/logs/operations.log'))
         )
       )
     );
@@ -311,12 +573,16 @@ export function viewEngines(container) {
           const res = await post('/api/config', {
             engines: draft.engines,
             recycleDir: draft.recycleDir,
+            autoShutdownOnClose: draft.autoShutdownOnClose,
+            performance: draft.performance,
           });
           const clean = { ...status, ...res };
           setStatus(clean);
           draft = {
             engines: { ...(clean.config.engines || {}) },
             recycleDir: clean.config.recycleDir || '',
+            autoShutdownOnClose: clean.config.autoShutdownOnClose !== false,
+            performance: { ...defaultPerf, ...(clean.config.performance || {}) },
           };
           toast('已保存配置并重新检测引擎', 'ok');
           render();
@@ -345,7 +611,7 @@ export function viewEngines(container) {
       '提示：修改外部工具路径后点击“保存并重新检测”；保存后各页面的能力选项会按最新检测结果生效。'
     );
 
-    container.append(h('div', null, head, errBox, infoCard, enginesCard, backendTableCard, logsCard, note));
+    container.append(h('div', null, head, errBox, infoCard, scheduleCard, enginesCard, backendTableCard, logsCard, note));
   }
 
   render();

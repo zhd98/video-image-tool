@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import { applyProcessPriority } from './performance.js';
 
 /**
  * Run a child process safely (no shell). Registers the child on `job.children`
  * so a job cancellation can terminate it.
  */
 export function runProcess(bin, args, opts = {}) {
-  const { cwd, job, onStdoutLine, onStderrLine, env, timeoutMs = 0 } = opts;
+  const { cwd, job, onStdoutLine, onStderrLine, env, timeoutMs = 0, priority } = opts;
   return new Promise((resolve) => {
     let child;
     try {
@@ -38,6 +39,9 @@ export function runProcess(bin, args, opts = {}) {
     if (job) {
       if (!job.children) job.children = new Set();
       job.children.add(child);
+    }
+    if (priority && child.pid) {
+      applyProcessPriority(child.pid, priority);
     }
 
     const cleanup = () => {

@@ -114,7 +114,9 @@ export function savedEl(before, after) {
 const STATUS_LABELS = {
   queued: '排队中',
   running: '处理中',
+  paused: '已暂停',
   done: '已完成',
+  skipped: '已跳过',
   failed: '失败',
   cancelled: '已取消',
   pending: '待处理',
@@ -132,9 +134,9 @@ export function statusBadge(status) {
   let cls = 'muted';
   if (['done', 'ok'].includes(status)) cls = 'ok';
   else if (status === 'running') cls = 'accent';
+  else if (status === 'paused' || status === 'skipped' || status === 'warn') cls = 'warn';
   else if (status === 'queued' || status === 'pending' || status === 'unchanged') cls = 'muted';
   else if (status === 'failed' || status === 'error' || status === 'conflict') cls = 'danger';
-  else if (status === 'warn') cls = 'warn';
   return h('span', { class: `badge ${cls}` }, statusLabel(status));
 }
 

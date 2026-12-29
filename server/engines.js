@@ -23,7 +23,37 @@ const SPECS = {
   magick: { key: 'magick', label: 'ImageMagick', names: exeNames('magick'), verify: verifyMagick },
   cwebp: { key: 'cwebp', label: 'cwebp', names: exeNames('cwebp'), verify: verifyCwebp },
   pngquant: { key: 'pngquant', label: 'pngquant', names: exeNames('pngquant'), verify: verifyPngquant },
+  oxipng: { key: 'oxipng', label: 'oxipng', names: exeNames('oxipng'), verify: verifyOxipng },
+  cjpegli: { key: 'cjpegli', label: 'Jpegli (cjpegli)', names: exeNames('cjpegli'), verify: verifyCjpegli },
+  cjxl: { key: 'cjxl', label: 'JPEG XL (cjxl)', names: exeNames('cjxl'), verify: verifyCjxl },
+  avifenc: { key: 'avifenc', label: 'libavif (avifenc)', names: exeNames('avifenc'), verify: verifyAvifenc },
 };
+
+async function probeGpuEncoder(bin, codec) {
+  const r = await runProcess(
+    bin,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=black:s=256x256:r=1:d=0.1',
+      '-frames:v',
+      '1',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:v',
+      codec,
+      '-f',
+      'null',
+      '-',
+    ],
+    { timeoutMs: 4000 }
+  );
+  return r.code === 0;
+}
 
 async function verifyFfmpeg(bin) {
   const r = await runProcess(bin, ['-hide_banner', '-version'], { timeoutMs: 12000 });
@@ -40,12 +70,44 @@ async function verifyFfmpeg(bin) {
     const re = new RegExp(`^\\s*\\S{6}\\s+${escapeRegExp(name)}\\b`, 'm');
     return re.test(encText);
   };
+
+  const gpuCandidates = [
+    ['h264_nvenc', 'h264_nvenc'],
+    ['hevc_nvenc', 'hevc_nvenc'],
+    ['av1_nvenc', 'av1_nvenc'],
+    ['h264_qsv', 'h264_qsv'],
+    ['hevc_qsv', 'hevc_qsv'],
+    ['av1_qsv', 'av1_qsv'],
+    ['h264_amf', 'h264_amf'],
+    ['hevc_amf', 'hevc_amf'],
+    ['av1_amf', 'av1_amf'],
+    ['h264_videotoolbox', 'h264_videotoolbox'],
+    ['hevc_videotoolbox', 'hevc_videotoolbox'],
+  ].filter(([, codec]) => has(codec));
+
+  const gpuResults = await Promise.all(
+    gpuCandidates.map(async ([cap, codec]) => [cap, await probeGpuEncoder(bin, codec)])
+  );
+  const gpuCaps = Object.fromEntries(gpuResults);
+
   const encoders = {
     x264: has('libx264'),
     x265: has('libx265'),
     svtav1: has('libsvtav1'),
     aomav1: has('libaom-av1'),
+    vp9: has('libvpx-vp9'),
     libwebp: has('libwebp'),
+    h264_nvenc: !!gpuCaps.h264_nvenc,
+    hevc_nvenc: !!gpuCaps.hevc_nvenc,
+    av1_nvenc: !!gpuCaps.av1_nvenc,
+    h264_qsv: !!gpuCaps.h264_qsv,
+    hevc_qsv: !!gpuCaps.hevc_qsv,
+    av1_qsv: !!gpuCaps.av1_qsv,
+    h264_amf: !!gpuCaps.h264_amf,
+    hevc_amf: !!gpuCaps.hevc_amf,
+    av1_amf: !!gpuCaps.av1_amf,
+    h264_videotoolbox: !!gpuCaps.h264_videotoolbox,
+    hevc_videotoolbox: !!gpuCaps.hevc_videotoolbox,
   };
   const imageFormats = ['jpeg', 'png'];
   if (encoders.libwebp) imageFormats.push('webp');
@@ -105,6 +167,45 @@ async function verifyPngquant(bin) {
   if (!/pngquant/i.test(text) && !/^\s*\d+\.\d+\.\d+/m.test(text)) {
     return { ok: false, error: '不是有效的 pngquant' };
   }
+  return { ok: true, version: m ? m[1] : '' };
+}
+
+async function verifyOxipng(bin) {
+  const r = await runProcess(bin, ['--version'], { timeoutMs: 8000 });
+  const text = `${r.stdout}\n${r.stderr}`;
+  if (r.code !== 0) return { ok: false, error: `执行失败：${tailText(text)}` };
+  if (!/oxipng/i.test(text)) return { ok: false, error: '不是有效的 oxipng' };
+  const m = text.match(/oxipng\s+(\S+)/i);
+  return { ok: true, version: m ? m[1] : '' };
+}
+
+async function verifyCjpegli(bin) {
+  const r = await runProcess(bin, ['--version'], { timeoutMs: 8000 });
+  let text = `${r.stdout}\n${r.stderr}`;
+  if (r.code !== 0 && !/jpegli|cjpegli/i.test(text)) {
+    const h = await runProcess(bin, ['--help'], { timeoutMs: 8000 });
+    text = `${h.stdout}\n${h.stderr}`;
+    if (!/jpegli|cjpegli/i.test(text)) return { ok: false, error: `执行失败：${tailText(text)}` };
+  }
+  const m = text.match(/v?(\d+\.\d+(?:\.\d+)?)/);
+  return { ok: true, version: m ? m[1] : '可用' };
+}
+
+async function verifyCjxl(bin) {
+  const r = await runProcess(bin, ['--version'], { timeoutMs: 8000 });
+  const text = `${r.stdout}\n${r.stderr}`;
+  if (r.code !== 0) return { ok: false, error: `执行失败：${tailText(text)}` };
+  if (!/cjxl|jxl/i.test(text)) return { ok: false, error: '不是有效的 cjxl' };
+  const m = text.match(/cjxl\s+v?(\S+)/i) || text.match(/v?(\d+\.\d+\.\d+)/);
+  return { ok: true, version: m ? m[1] : '' };
+}
+
+async function verifyAvifenc(bin) {
+  const r = await runProcess(bin, ['--version'], { timeoutMs: 8000 });
+  const text = `${r.stdout}\n${r.stderr}`;
+  if (r.code !== 0) return { ok: false, error: `执行失败：${tailText(text)}` };
+  if (!/avif/i.test(text)) return { ok: false, error: '不是有效的 avifenc' };
+  const m = text.match(/Version:\s*(\S+)/i) || text.match(/(\d+\.\d+\.\d+)/);
   return { ok: true, version: m ? m[1] : '' };
 }
 
@@ -251,6 +352,10 @@ function buildImageBackends(engines) {
   const magick = engines.magick;
   const cwebp = engines.cwebp;
   const pngquant = engines.pngquant;
+  const oxipng = engines.oxipng;
+  const cjpegli = engines.cjpegli;
+  const cjxl = engines.cjxl;
+  const avifenc = engines.avifenc;
 
   const list = [
     {
@@ -262,13 +367,13 @@ function buildImageBackends(engines) {
       path: engines.sharp.path || '内置 npm 依赖',
       source: '内置',
       error: engines.sharp.error || null,
-      formats: ['jpeg', 'png', 'webp', 'avif'],
-      inputFormats: ['jpeg', 'png', 'webp', 'avif'],
+      formats: ['jpeg', 'png', 'webp', 'avif', 'gif'],
+      inputFormats: ['jpeg', 'png', 'webp', 'avif', 'gif', 'tiff', 'heic'],
       losslessFormats: ['png', 'webp', 'avif'],
       resize: 'both',
       quality: true,
       targetSize: true,
-      desc: 'npm 内置依赖，无需单独安装。支持 JPEG/PNG/WebP/AVIF，批量处理最快，缩放、无损、目标大小都支持。',
+      desc: 'npm 内置依赖，无需单独安装。支持 JPEG/PNG/WebP/AVIF/GIF（含动图 WebP/GIF）及 TIFF/HEIC 读取，批量处理最快。',
     },
     {
       id: 'cwebp',
@@ -305,6 +410,74 @@ function buildImageBackends(engines) {
       desc: '需自行安装。仅压缩 PNG（有损调色板量化），压缩效果强；本身不支持缩放，填写缩放时会自动借助 ffmpeg 预处理（需要已安装 ffmpeg）。',
     },
     {
+      id: 'cjpegli',
+      name: 'Jpegli (cjpegli)',
+      short: '仅 JPEG · 同画质小 20~35%',
+      available: cjpegli.available,
+      version: cjpegli.version || '',
+      path: cjpegli.path || '',
+      source: cjpegli.source || '',
+      error: cjpegli.error || null,
+      formats: ['jpeg'],
+      inputFormats: ['jpeg', 'png', 'webp', 'avif', 'gif', 'heic', 'bmp', 'tiff'],
+      losslessFormats: [],
+      resize: 'both',
+      quality: true,
+      targetSize: true,
+      desc: 'Google 新一代 JPEG 编码器（100% 兼容普通 JPG）。同画质体积比传统 JPEG 小 20~35%，适合手机拍照兼容归档。',
+    },
+    {
+      id: 'cjxl',
+      name: 'JPEG XL (cjxl)',
+      short: '仅 JXL · 归档极限压缩',
+      available: cjxl.available,
+      version: cjxl.version || '',
+      path: cjxl.path || '',
+      source: cjxl.source || '',
+      error: cjxl.error || null,
+      formats: ['jxl'],
+      inputFormats: ['jpeg', 'png', 'webp', 'avif', 'gif', 'heic', 'bmp', 'tiff'],
+      losslessFormats: ['jxl'],
+      resize: 'both',
+      quality: true,
+      targetSize: true,
+      desc: '下一代图片归档格式 JPEG XL：支持高压缩有损或无损重压原 JPG（省 ~20% 且可无损还原原 JPG）。',
+    },
+    {
+      id: 'avifenc',
+      name: 'libavif (avifenc)',
+      short: '仅 AVIF · 极致空间归档',
+      available: avifenc.available,
+      version: avifenc.version || '',
+      path: avifenc.path || '',
+      source: avifenc.source || '',
+      error: avifenc.error || null,
+      formats: ['avif'],
+      inputFormats: ['jpeg', 'png', 'webp', 'avif', 'gif', 'heic', 'bmp', 'tiff'],
+      losslessFormats: ['avif'],
+      resize: 'both',
+      quality: true,
+      targetSize: true,
+      desc: 'libavif 官方编码器，比默认 WebP 更省硬盘空间，适合网页图与相册极限归档。',
+    },
+    {
+      id: 'oxipng',
+      name: 'oxipng（外部 CLI）',
+      short: '仅 PNG · 多线程无损极限优化',
+      available: oxipng.available,
+      version: oxipng.version || '',
+      path: oxipng.path || '',
+      source: oxipng.source || '',
+      error: oxipng.error || null,
+      formats: ['png'],
+      inputFormats: ['png', 'jpeg', 'webp', 'bmp', 'tiff'],
+      losslessFormats: ['png'],
+      resize: 'both',
+      quality: false,
+      targetSize: false,
+      desc: 'Rust 编写的多线程无损 PNG 优化器，在不损失任何像素画质的前提下深度压缩 PNG 体积。',
+    },
+    {
       id: 'magick',
       name: 'ImageMagick（外部 CLI）',
       short: '格式多 · 速度较慢',
@@ -314,7 +487,7 @@ function buildImageBackends(engines) {
       source: magick.source || '',
       error: magick.error || null,
       formats: magick.available ? magick.formats : [],
-      inputFormats: magick.available ? magick.formats : [],
+      inputFormats: magick.available ? [...new Set([...magick.formats, 'gif', 'bmp', 'tiff', 'heic'])] : [],
       losslessFormats: ['png', 'webp'],
       resize: 'both',
       quality: true,
@@ -331,7 +504,7 @@ function buildImageBackends(engines) {
       source: ff.source || '',
       error: ff.error || null,
       formats: ff.available ? ff.imageFormats : [],
-      inputFormats: ff.available ? ff.imageFormats : [],
+      inputFormats: ff.available ? [...new Set([...ff.imageFormats, 'gif', 'bmp', 'tiff'])] : [],
       losslessFormats: ['png', 'webp'],
       resize: 'both',
       quality: true,
@@ -346,12 +519,16 @@ export async function detectEngines(config) {
   const paths = (config && config.engines) || {};
   const sharpInfo = await loadSharp();
 
-  const [ffmpeg, ffprobe, magick, cwebp, pngquant] = await Promise.all([
+  const [ffmpeg, ffprobe, magick, cwebp, pngquant, oxipng, cjpegli, cjxl, avifenc] = await Promise.all([
     findEngine(SPECS.ffmpeg, paths.ffmpeg),
     findEngine(SPECS.ffprobe, paths.ffprobe),
     findEngine(SPECS.magick, paths.magick),
     findEngine(SPECS.cwebp, paths.cwebp),
     findEngine(SPECS.pngquant, paths.pngquant),
+    findEngine(SPECS.oxipng, paths.oxipng),
+    findEngine(SPECS.cjpegli, paths.cjpegli),
+    findEngine(SPECS.cjxl, paths.cjxl),
+    findEngine(SPECS.avifenc, paths.avifenc),
   ]);
 
   let ffprobeFinal = ffprobe;
@@ -363,6 +540,16 @@ export async function detectEngines(config) {
   if (!ffmpegFinal.available && ffprobeFinal.available) {
     const sib = await verifySibling(ffprobeFinal, 'ffmpeg', verifyFfmpeg);
     if (sib) ffmpegFinal = { ...sib, source: 'ffprobe 同目录' };
+  }
+  let cjpegliFinal = cjpegli;
+  if (!cjpegliFinal.available && cjxl.available) {
+    const sib = await verifySibling(cjxl, 'cjpegli', verifyCjpegli);
+    if (sib) cjpegliFinal = { ...sib, source: 'cjxl 同目录' };
+  }
+  let cjxlFinal = cjxl;
+  if (!cjxlFinal.available && cjpegliFinal.available) {
+    const sib = await verifySibling(cjpegliFinal, 'cjxl', verifyCjxl);
+    if (sib) cjxlFinal = { ...sib, source: 'cjpegli 同目录' };
   }
 
   const sharpAvailable = !!sharpInfo.mod;
@@ -433,6 +620,46 @@ export async function detectEngines(config) {
       source: pngquant.source || '',
       error: pngquant.available ? null : pngquant.error || null,
       warning: pngquant._manualFailed ? `指定路径无效（${pngquant._manualFailed}），已自动识别其他位置` : null,
+    },
+    oxipng: {
+      key: 'oxipng',
+      name: 'oxipng',
+      available: oxipng.available,
+      path: oxipng.path || '',
+      version: oxipng.version || '',
+      source: oxipng.source || '',
+      error: oxipng.available ? null : oxipng.error || null,
+      warning: oxipng._manualFailed ? `指定路径无效（${oxipng._manualFailed}），已自动识别其他位置` : null,
+    },
+    cjpegli: {
+      key: 'cjpegli',
+      name: 'Jpegli (cjpegli)',
+      available: cjpegliFinal.available,
+      path: cjpegliFinal.path || '',
+      version: cjpegliFinal.version || '',
+      source: cjpegliFinal.source || '',
+      error: cjpegliFinal.available ? null : cjpegliFinal.error || null,
+      warning: cjpegliFinal._manualFailed ? `指定路径无效（${cjpegliFinal._manualFailed}），已自动识别其他位置` : null,
+    },
+    cjxl: {
+      key: 'cjxl',
+      name: 'JPEG XL (cjxl)',
+      available: cjxlFinal.available,
+      path: cjxlFinal.path || '',
+      version: cjxlFinal.version || '',
+      source: cjxlFinal.source || '',
+      error: cjxlFinal.available ? null : cjxlFinal.error || null,
+      warning: cjxlFinal._manualFailed ? `指定路径无效（${cjxlFinal._manualFailed}），已自动识别其他位置` : null,
+    },
+    avifenc: {
+      key: 'avifenc',
+      name: 'libavif (avifenc)',
+      available: avifenc.available,
+      path: avifenc.path || '',
+      version: avifenc.version || '',
+      source: avifenc.source || '',
+      error: avifenc.available ? null : avifenc.error || null,
+      warning: avifenc._manualFailed ? `指定路径无效（${avifenc._manualFailed}），已自动识别其他位置` : null,
     },
   };
 

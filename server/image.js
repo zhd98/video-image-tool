@@ -1,9 +1,13 @@
 import path from 'node:path';
+import os from 'node:os';
 import fsp from 'node:fs/promises';
 import { runProcess } from './proc.js';
 import { getSharpModule } from './engines.js';
-import { extsForFormats } from './scan.js';
-import { statSafe, tailText } from './util.js';
+import { extsForFormats, formatFromExt, canonicalExt } from './scan.js';
+import { randomToken, statSafe, tailText } from './util.js';
+
+const ALL_IMAGE_FORMATS = ['jpeg', 'png', 'webp', 'avif', 'jxl', 'gif', 'heic', 'bmp', 'tiff'];
+const OUTPUT_IMAGE_FORMATS = ['keep', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'gif'];
 
 function intIn(v, min, max, def) {
   const n = Math.round(Number(v));
@@ -32,12 +36,13 @@ export function normalizeImageOptions(raw, enginesState) {
   const options = {
     recursive: input.recursive !== false,
     backend: typeof input.backend === 'string' && input.backend ? input.backend : 'auto',
-    format: ['keep', 'jpeg', 'png', 'webp', 'avif'].includes(input.format) ? input.format : 'keep',
+    format: OUTPUT_IMAGE_FORMATS.includes(input.format) ? input.format : 'keep',
     quality: intIn(input.quality, 1, 100, 80),
     maxWidth: intIn(input.maxWidth, 0, 20000, 0),
     maxHeight: intIn(input.maxHeight, 0, 20000, 0),
     keepMetadata: !!input.keepMetadata,
     lossless: !!input.lossless,
+    skipIfLarger: !!input.skipIfLarger,
     targetKb: intIn(input.targetKb, 0, 1000000, 0),
     outputMode: input.outputMode === 'folder' ? 'folder' : 'inplace',
     outputDir: typeof input.outputDir === 'string' ? input.outputDir.trim() : '',
@@ -49,6 +54,9 @@ export function normalizeImageOptions(raw, enginesState) {
         : '{name}',
     minSizeKb: intIn(input.minSizeKb, 0, 10000000, 0),
     concurrency: intIn(input.concurrency, 1, 16, 4),
+    sourceFormats: Array.isArray(input.sourceFormats)
+      ? [...new Set(input.sourceFormats.map((f) => String(f).toLowerCase()).filter((f) => ALL_IMAGE_FORMATS.includes(f)))]
+      : [],
   };
 
   if (options.lossless && options.targetKb > 0) {
@@ -68,13 +76,19 @@ export function normalizeImageOptions(raw, enginesState) {
     const id = backend.id;
     const fixedFormat = options.format !== 'keep';
 
-    if (id === 'cwebp' || id === 'pngquant') {
-      const only = id === 'cwebp' ? 'webp' : 'png';
+    const singleFormatMap = {
+      cwebp: 'webp',
+      pngquant: 'png',
+      oxipng: 'png',
+      cjpegli: 'jpeg',
+      cjxl: 'jxl',
+      avifenc: 'avif',
+    };
+    if (singleFormatMap[id]) {
+      const only = singleFormatMap[id];
       if (!fixedFormat || options.format !== only) {
         if (forAuto) return 'skip';
-        return id === 'cwebp'
-          ? 'cwebp 仅支持输出 WebP，请把目标格式选为 WebP'
-          : 'pngquant 仅支持输出 PNG，请把目标格式选为 PNG';
+        return `${backend.name} 仅支持输出 ${only.toUpperCase()}，请把目标格式选为 ${only.toUpperCase()}`;
       }
     }
 
@@ -86,10 +100,9 @@ export function normalizeImageOptions(raw, enginesState) {
         return forAuto ? 'skip' : `${backend.name} 不支持 ${options.format.toUpperCase()} 无损压缩`;
       }
     } else {
-      const coversAll =
-        backend.formats.length > 1 && backend.inputFormats.every((f) => backend.formats.includes(f));
+      const coversAll = backend.formats.length > 1;
       if (!coversAll) return 'skip';
-      if (options.lossless && backend.losslessFormats.length < backend.formats.length - 1) {
+      if (options.lossless && backend.losslessFormats.length < 2) {
         if (forAuto) return 'skip';
         if (id === 'magick') {
           return 'ImageMagick 在“保持原格式 + 无损”下无法覆盖其支持的全部格式（AVIF 无法无损），请改用其他后端或关闭无损';
@@ -133,9 +146,12 @@ export function normalizeImageOptions(raw, enginesState) {
   } else {
     scanFormats = [...backend.inputFormats];
   }
+  if (options.sourceFormats.length > 0) {
+    scanFormats = scanFormats.filter((f) => options.sourceFormats.includes(f));
+  }
   const scanExts = extsForFormats(scanFormats);
   if (!scanExts.length) {
-    return { ok: false, error: `${backend.name} 没有可处理的图片格式` };
+    return { ok: false, error: `${backend.name} 不支持或未匹配所选的源图片格式` };
   }
 
   return { ok: true, options, backend, scanFormats, scanExts };
@@ -162,9 +178,19 @@ function getSharp() {
 async function encodeSharp(ctx) {
   const sharp = getSharp();
   if (!sharp) throw new Error('sharp 不可用');
+  if (ctx.policy && Number.isFinite(ctx.policy.sharpConcurrency)) {
+    try {
+      sharp.concurrency(ctx.policy.sharpConcurrency);
+    } catch {
+      /* ignore */
+    }
+  }
   const { input, output, targetFormat, quality, maxW, maxH, keepMetadata, lossless } = ctx;
+  const srcExt = path.extname(input).slice(1).toLowerCase();
+  const isAnimSrc = srcExt === 'gif' || srcExt === 'webp';
+  const keepAnim = isAnimSrc && (targetFormat === 'gif' || targetFormat === 'webp');
 
-  let img = sharp(input, { failOn: 'none', animated: false }).autoOrient();
+  let img = sharp(input, { failOn: 'none', animated: keepAnim }).autoOrient();
   if (maxW || maxH) {
     img = img.resize({
       width: maxW || null,
@@ -186,6 +212,8 @@ async function encodeSharp(ctx) {
     img = img.webp({ quality, lossless, effort: 4 });
   } else if (targetFormat === 'avif') {
     img = img.avif({ quality, lossless, effort: 4 });
+  } else if (targetFormat === 'gif') {
+    img = img.gif({ effort: 7 });
   } else {
     throw new Error(`未知输出格式：${targetFormat}`);
   }
@@ -214,7 +242,11 @@ async function encodeFfmpeg(ctx) {
   if (!engine.available) throw new Error('ffmpeg 不可用');
   const { input, output, targetFormat, quality, maxW, maxH, keepMetadata, lossless } = ctx;
 
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input];
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y'];
+  if (ctx.policy && ctx.policy.ffmpegThreads > 0) {
+    args.push('-threads', String(ctx.policy.ffmpegThreads));
+  }
+  args.push('-i', input);
   const filters = imageScaleFilters(maxW, maxH, targetFormat);
   if (filters.length) args.push('-vf', filters.join(','));
   if (!keepMetadata) args.push('-map_metadata', '-1');
@@ -233,7 +265,7 @@ async function encodeFfmpeg(ctx) {
   }
   args.push('-frames:v', '1', output);
 
-  const r = await runProcess(engine.path, args, { job: ctx.job });
+  const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
   checkRun(r, ctx, 'ffmpeg 图片压缩');
 }
 
@@ -263,7 +295,7 @@ async function encodeMagick(ctx) {
   }
   args.push(output);
 
-  const r = await runProcess(engine.path, args, { job: ctx.job });
+  const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
   checkRun(r, ctx, 'ImageMagick 压缩');
 }
 
@@ -280,7 +312,7 @@ async function encodeCwebp(ctx) {
   args.push('-metadata', keepMetadata ? 'all' : 'none');
   args.push('-o', output, input);
 
-  const r = await runProcess(engine.path, args, { job: ctx.job });
+  const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
   checkRun(r, ctx, 'cwebp 压缩');
 }
 
@@ -330,8 +362,103 @@ async function encodePngquant(ctx) {
     const args = ['--force', '--speed', '3'];
     if (quality < 100) args.push('--quality', `0-${quality}`);
     args.push('--output', output, source);
-    const r = await runProcess(engine.path, args, { job: ctx.job });
+    const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
     checkRun(r, ctx, 'pngquant 压缩');
+  } finally {
+    if (preFile) await fsp.rm(preFile, { force: true }).catch(() => {});
+  }
+}
+
+async function prepareTempPng(ctx, nativeExts) {
+  const { input, output, maxW, maxH, keepMetadata } = ctx;
+  const ext = path.extname(input).slice(1).toLowerCase();
+  const needPre = !!(maxW || maxH) || !nativeExts.includes(ext);
+  if (!needPre) return { source: input, preFile: null };
+
+  const sharp = getSharp();
+  if (!sharp) throw new Error('预处理缩放或跨格式转换需要内置 sharp 支持');
+  const preFile = `${output}.pre.${randomToken(3)}.ffw-tmp.png`;
+  let img = sharp(input, { failOn: 'none', animated: false }).autoOrient();
+  if (maxW || maxH) {
+    img = img.resize({
+      width: maxW || null,
+      height: maxH || null,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+  }
+  if (keepMetadata) img = img.withMetadata();
+  await img.png({ compressionLevel: 1 }).toFile(preFile);
+  return { source: preFile, preFile };
+}
+
+async function encodeOxipng(ctx) {
+  const engine = ctx.enginesState.engines.oxipng;
+  if (!engine || !engine.available) throw new Error('oxipng 不可用');
+  const { source, preFile } = await prepareTempPng(ctx, ['png']);
+  try {
+    const args = ['-o', '4'];
+    if (!ctx.keepMetadata) args.push('--strip', 'safe');
+    if (ctx.policy && ctx.policy.ffmpegThreads > 0) args.push('--threads', String(ctx.policy.ffmpegThreads));
+    args.push('--out', ctx.output, source);
+    const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
+    checkRun(r, ctx, 'oxipng 压缩');
+  } finally {
+    if (preFile) await fsp.rm(preFile, { force: true }).catch(() => {});
+  }
+}
+
+async function encodeCjpegli(ctx) {
+  const engine = ctx.enginesState.engines.cjpegli;
+  if (!engine || !engine.available) throw new Error('cjpegli 不可用');
+  const { source, preFile } = await prepareTempPng(ctx, ['jpg', 'jpeg', 'png']);
+  try {
+    const args = [source, ctx.output, '-q', String(ctx.quality)];
+    const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
+    checkRun(r, ctx, 'Jpegli 压缩');
+  } finally {
+    if (preFile) await fsp.rm(preFile, { force: true }).catch(() => {});
+  }
+}
+
+async function encodeCjxl(ctx) {
+  const engine = ctx.enginesState.engines.cjxl;
+  if (!engine || !engine.available) throw new Error('cjxl 不可用');
+  const { source, preFile } = await prepareTempPng(ctx, ['jpg', 'jpeg', 'png', 'gif']);
+  try {
+    const args = [source, ctx.output, '-e', '7'];
+    if (ctx.lossless) {
+      args.push('-d', '0');
+    } else {
+      args.push('-q', String(ctx.quality));
+    }
+    if (ctx.policy && ctx.policy.ffmpegThreads > 0) {
+      args.push(`--num_threads=${ctx.policy.ffmpegThreads}`);
+    }
+    const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
+    checkRun(r, ctx, 'JPEG XL (cjxl) 压缩');
+  } finally {
+    if (preFile) await fsp.rm(preFile, { force: true }).catch(() => {});
+  }
+}
+
+async function encodeAvifenc(ctx) {
+  const engine = ctx.enginesState.engines.avifenc;
+  if (!engine || !engine.available) throw new Error('avifenc 不可用');
+  const { source, preFile } = await prepareTempPng(ctx, ['jpg', 'jpeg', 'png']);
+  try {
+    const args = ['-s', '6'];
+    if (ctx.lossless) {
+      args.push('-l');
+    } else {
+      args.push('-q', String(ctx.quality));
+    }
+    if (ctx.policy && ctx.policy.ffmpegThreads > 0) {
+      args.push('-j', String(ctx.policy.ffmpegThreads));
+    }
+    args.push(source, ctx.output);
+    const r = await runProcess(engine.path, args, { job: ctx.job, priority: ctx.policy && ctx.policy.priority });
+    checkRun(r, ctx, 'libavif (avifenc) 压缩');
   } finally {
     if (preFile) await fsp.rm(preFile, { force: true }).catch(() => {});
   }
@@ -349,6 +476,14 @@ function adapterFor(backendId) {
       return encodeCwebp;
     case 'pngquant':
       return encodePngquant;
+    case 'oxipng':
+      return encodeOxipng;
+    case 'cjpegli':
+      return encodeCjpegli;
+    case 'cjxl':
+      return encodeCjxl;
+    case 'avifenc':
+      return encodeAvifenc;
     default:
       throw new Error(`未知图片后端：${backendId}`);
   }
@@ -399,7 +534,7 @@ async function encodeWithTargetSize(adapter, ctx, targetBytes) {
 /**
  * Compress one image from `input` to `output` (temp path managed by caller).
  */
-export async function compressImage({ enginesState, backendId, options, input, output, targetFormat, job }) {
+export async function compressImage({ enginesState, backendId, options, input, output, targetFormat, job, policy }) {
   const adapter = adapterFor(backendId);
   const ctx = {
     input,
@@ -412,6 +547,7 @@ export async function compressImage({ enginesState, backendId, options, input, o
     lossless: options.lossless,
     enginesState,
     job,
+    policy: policy || null,
   };
 
   if (options.targetKb > 0) {
@@ -420,4 +556,89 @@ export async function compressImage({ enginesState, backendId, options, input, o
   await adapter(ctx);
   const st = await statSafe(output);
   return { quality: options.quality, size: st ? st.size : 0 };
+}
+
+const MIME_BY_FMT = {
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  gif: 'image/gif',
+};
+
+/**
+ * Compress a single image into a temp preview and return before/after sizes and data URLs.
+ */
+export async function previewSingleImage({ enginesState, rawOptions, inputPath }) {
+  const abs = path.resolve(String(inputPath || '').trim());
+  const inSt = await statSafe(abs);
+  if (!inSt || !inSt.isFile()) return { ok: false, error: '所选图片文件不存在' };
+
+  const norm = normalizeImageOptions(rawOptions || {}, enginesState);
+  if (!norm.ok) return { ok: false, error: norm.error };
+
+  const srcExt = path.extname(abs).slice(1).toLowerCase();
+  const srcFmt = formatFromExt(srcExt);
+  if (!srcFmt) return { ok: false, error: `不支持的图片格式：${srcExt || '无后缀'}` };
+  const targetFormat = norm.options.format === 'keep' ? (norm.backend.formats.includes(srcFmt) ? srcFmt : 'webp') : norm.options.format;
+  const outExt = canonicalExt(targetFormat);
+  const tmpOut = path.join(os.tmpdir(), `ffw-preview-${randomToken(6)}.${outExt}`);
+
+  try {
+    const t0 = Date.now();
+    await compressImage({
+      enginesState,
+      backendId: norm.backend.id,
+      options: norm.options,
+      input: abs,
+      output: tmpOut,
+      targetFormat,
+      job: null,
+      policy: null,
+    });
+    const ms = Date.now() - t0;
+    const outSt = await statSafe(tmpOut);
+    if (!outSt || !outSt.size) return { ok: false, error: '预览压缩输出为空' };
+
+    const MAX_PREVIEW_BYTES = 12 * 1024 * 1024;
+    let origDataUrl = null;
+    let outDataUrl = null;
+    const sharp = getSharp();
+    if (sharp && inSt.size <= MAX_PREVIEW_BYTES) {
+      try {
+        const origBuf = await sharp(abs, { failOn: 'none' }).autoOrient().resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true }).webp({ quality: 92 }).toBuffer();
+        origDataUrl = `data:image/webp;base64,${origBuf.toString('base64')}`;
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!origDataUrl && inSt.size <= 4 * 1024 * 1024 && MIME_BY_FMT[srcFmt]) {
+      const origRaw = await fsp.readFile(abs);
+      origDataUrl = `data:${MIME_BY_FMT[srcFmt]};base64,${origRaw.toString('base64')}`;
+    }
+    if (outSt.size <= MAX_PREVIEW_BYTES) {
+      if (MIME_BY_FMT[targetFormat] && outSt.size <= 4 * 1024 * 1024) {
+        const outRaw = await fsp.readFile(tmpOut);
+        outDataUrl = `data:${MIME_BY_FMT[targetFormat]};base64,${outRaw.toString('base64')}`;
+      } else if (sharp) {
+        const outBuf = await sharp(tmpOut, { failOn: 'none' }).resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true }).webp({ quality: 92 }).toBuffer();
+        outDataUrl = `data:image/webp;base64,${outBuf.toString('base64')}`;
+      }
+    }
+
+    return {
+      ok: true,
+      name: path.basename(abs),
+      backend: norm.backend.name,
+      targetFormat,
+      before: inSt.size,
+      after: outSt.size,
+      ms,
+      wouldSkip: !!(norm.options.skipIfLarger && outSt.size >= inSt.size),
+      origDataUrl,
+      outDataUrl,
+    };
+  } finally {
+    await fsp.rm(tmpOut, { force: true }).catch(() => {});
+  }
 }
