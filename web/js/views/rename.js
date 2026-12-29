@@ -502,13 +502,144 @@ export function viewRename(container) {
     resultsBox
   );
 
+  /* ---------------- auto-organize by date / category ---------------- */
+  const orgState = { folder: state.folder || '', recursive: false, scheme: 'y-ym', kind: 'media' };
+  const orgFolder = folderField({
+    value: orgState.folder,
+    placeholder: '选择要按日期/类型自动分文件夹归档的目录（如手机导出相册）',
+    title: '选择自动归档文件夹',
+    onInput: (v) => (orgState.folder = v),
+  });
+  const orgSchemeSel = select({
+    value: 'y-ym',
+    options: [
+      { value: 'y-ym', label: '按年份/年月分目录（如 2026/2026-12/）' },
+      { value: 'ym', label: '按年月分目录（如 2026-12/）' },
+      { value: 'type-ym', label: '按类型+年月分目录（如 图片/2026-12/、视频/2026-12/）' },
+      { value: 'type', label: '仅按文件类型分目录（图片/、视频/、音频/、文档/）' },
+    ],
+    onChange: (v) => (orgState.scheme = v),
+  });
+  const orgKindSel = select({
+    value: 'media',
+    options: [
+      { value: 'media', label: '仅照片与视频（推荐手机相册归档）' },
+      { value: 'all', label: '全部文件' },
+      { value: 'image', label: '仅图片' },
+      { value: 'video', label: '仅视频' },
+      { value: 'audio', label: '仅音频' },
+      { value: 'document', label: '仅文档' },
+    ],
+    onChange: (v) => (orgState.kind = v),
+  });
+  const orgRecChk = checkbox({
+    label: '递归整理子文件夹（慎用：会将深层文件汇总到根目录新结构）',
+    checked: false,
+    onChange: (v) => (orgState.recursive = v),
+  });
+  const orgResultBox = h('div');
+  const orgPreviewBtn = h('button', { type: 'button', class: 'btn btn-outline' }, '预览归档目录结构');
+  const orgApplyBtn = h('button', { type: 'button', class: 'btn' }, '执行自动归档');
+  orgApplyBtn.disabled = true;
+  const orgUndoBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, '撤销上次归档');
+  orgUndoBtn.hidden = true;
+
+  async function refreshOrgUndo() {
+    try {
+      const r = await get('/api/organize/undo-info');
+      if (r && r.undo && r.undo.count) {
+        orgUndoBtn.hidden = false;
+        orgUndoBtn.textContent = `撤销上次归档（${r.undo.count} 个文件）`;
+      } else {
+        orgUndoBtn.hidden = true;
+      }
+    } catch {
+      orgUndoBtn.hidden = true;
+    }
+  }
+  refreshOrgUndo();
+
+  orgPreviewBtn.addEventListener('click', async () => {
+    clear(orgResultBox);
+    orgApplyBtn.disabled = true;
+    if (!String(orgState.folder || '').trim()) {
+      orgResultBox.append(h('div', { class: 'banner error' }, '请先选择要归档的文件夹'));
+      return;
+    }
+    await withBusy(orgPreviewBtn, async () => {
+      try {
+        const plan = await post('/api/organize/preview', orgState);
+        orgApplyBtn.disabled = !plan.counts || !plan.counts.changed;
+        const rows = (plan.items || []).slice(0, 120).map((it) =>
+          h('tr', null, h('td', null, statusBadge(it.status)), h('td', { class: 'path' }, it.relPath), h('td', { class: 'path' }, it.newRelPath))
+        );
+        orgResultBox.append(
+          h(
+            'div',
+            { class: 'scan-result' },
+            h('div', { class: 'scan-line' }, h('strong', null, `共 ${plan.counts.total} 个文件`), h('span', { class: 'badge ok' }, `将移动 ${plan.counts.changed}`), h('span', { class: 'badge muted' }, `不变 ${plan.counts.unchanged}`)),
+            rows.length
+              ? h('div', { class: 'table-wrap', style: 'margin-top:10px' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, '状态'), h('th', null, '原路径'), h('th', null, '归档后路径'))), h('tbody', null, ...rows)))
+              : null
+          )
+        );
+      } catch (err) {
+        orgResultBox.append(h('div', { class: 'banner error' }, err.message || String(err)));
+      }
+    });
+  });
+
+  orgApplyBtn.addEventListener('click', async () => {
+    if (!window.confirm('确定按预览结构自动移动文件分目录归档吗？（支持一键撤销）')) return;
+    await withBusy(orgApplyBtn, async () => {
+      try {
+        const r = await post('/api/organize/apply', orgState);
+        toast(`归档完成：已移动 ${r.moved} 个文件`, 'ok');
+        orgApplyBtn.disabled = true;
+        refreshOrgUndo();
+      } catch (err) {
+        orgResultBox.append(h('div', { class: 'banner error' }, err.message || String(err)));
+      }
+    });
+  });
+
+  orgUndoBtn.addEventListener('click', async () => {
+    if (!window.confirm('确定将上次自动归档的文件全部还原回原位置吗？')) return;
+    await withBusy(orgUndoBtn, async () => {
+      try {
+        const r = await post('/api/organize/undo', {});
+        toast(`已还原 ${r.restored} 个文件`, 'ok');
+        refreshOrgUndo();
+      } catch (err) {
+        toast(err.message || '撤销失败', 'error');
+      }
+    });
+  });
+
+  const organizeCard = h(
+    'section',
+    { class: 'card' },
+    h('div', { class: 'card-title' }, h('h2', null, '按日期 / 类型自动分目录归档')),
+    h('div', { class: 'card-desc' }, '把手机导出的乱序照片、录像或下载目录按修改日期（YYYY/YYYY-MM）或文件类型自动分类到子目录，先预览再执行，支持一键撤销。'),
+    h(
+      'div',
+      { class: 'grid-fields' },
+      field('要整理的文件夹', orgFolder.el, null, 'span-2'),
+      field('归档目录方案', orgSchemeSel.el),
+      field('整理文件范围', orgKindSel.el),
+      h('div', { class: 'field span-2' }, orgRecChk.el)
+    ),
+    h('div', { class: 'btn-row', style: 'margin-top:12px' }, orgPreviewBtn, orgApplyBtn, orgUndoBtn),
+    orgResultBox
+  );
+
   const head = h(
     'div',
     { class: 'page-head' },
-    h('div', null, h('h1', null, '批量重命名'), h('p', null, '按模板与规则批量重命名文件夹内文件，支持预览、冲突检测与正则替换。'))
+    h('div', null, h('h1', null, '批量重命名与归档'), h('p', null, '按模板与规则批量重命名（支持元数据与一键撤销），以及按日期/类型自动分目录归档整理。'))
   );
 
-  container.append(h('div', null, head, errBox, scopeCard, rulesCard, actionCard));
+  container.append(h('div', null, head, errBox, scopeCard, rulesCard, actionCard, organizeCard));
 
   customInput.disabled = state.kind !== 'custom';
 

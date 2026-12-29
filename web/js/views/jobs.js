@@ -34,6 +34,31 @@ function statBox(k, v, extraCls = '') {
 
 function describeOptions(s) {
   const o = s.options || {};
+  if (s.type === 'audio') {
+    const parts = [
+      Array.isArray(o.sourceFormats) && o.sourceFormats.length ? `源格式 ${o.sourceFormats.map((f) => String(f).toUpperCase()).join('/')}` : null,
+      `格式 ${o.format ? String(o.format).toUpperCase() : 'OPUS'}`,
+      o.format !== 'flac' ? `码率 ${o.bitrate || 96} kbps` : '无损',
+      o.channels === 1 ? '单声道' : o.channels === 2 ? '立体声' : null,
+      o.sampleRate > 0 ? `${o.sampleRate} Hz` : null,
+      o.skipIfLarger ? '变大跳过' : null,
+      o.outputMode === 'folder' ? `输出到 ${o.outputDir || '指定文件夹'}` : '原地覆盖',
+      `并发 ${o.concurrency || 4}`,
+    ];
+    return parts.filter(Boolean).join(' · ');
+  }
+  if (s.type === 'doc') {
+    const parts = [
+      Array.isArray(o.sourceFormats) && o.sourceFormats.length ? `源格式 ${o.sourceFormats.map((f) => String(f).toUpperCase()).join('/')}` : null,
+      `Office 图质量 ${o.officeQuality || 78}`,
+      o.officeMaxDim > 0 ? `最大边长 ${o.officeMaxDim}px` : null,
+      `PDF ${o.pdfPreset || 'ebook'}`,
+      o.skipIfLarger ? '变大跳过' : null,
+      o.outputMode === 'folder' ? `输出到 ${o.outputDir || '指定文件夹'}` : '原地覆盖',
+      `并发 ${o.concurrency || 2}`,
+    ];
+    return parts.filter(Boolean).join(' · ');
+  }
   if (s.type === 'image') {
     const parts = [
       Array.isArray(o.sourceFormats) && o.sourceFormats.length ? `源格式 ${o.sourceFormats.map((f) => String(f).toUpperCase()).join('/')}` : null,
@@ -116,9 +141,16 @@ function renderList(container) {
     }
   }
 
+  function jobTypeLabel(t) {
+    if (t === 'video') return '视频';
+    if (t === 'audio') return '音频';
+    if (t === 'doc') return '文档';
+    return '图片';
+  }
+
   function buildJobCard(job) {
     const saved = savedInfo(job.bytesBefore, job.bytesAfter);
-    const typeLabel = job.type === 'video' ? '视频' : '图片';
+    const typeLabel = jobTypeLabel(job.type);
     return h(
       'a',
       { class: 'job-item', href: `#/jobs/${job.id}` },
@@ -248,7 +280,8 @@ function renderDetail(container, jobId) {
     clear(summaryHost);
     if (!summary) return;
     const s = summary;
-    const typeLabel = s.type === 'video' ? '视频压缩' : '图片压缩';
+    const typeLabel =
+      s.type === 'video' ? '视频压缩' : s.type === 'audio' ? '音频压缩' : s.type === 'doc' ? '文档瘦身' : '图片压缩';
     const saved = savedInfo(s.bytesBefore, s.bytesAfter);
     const startedAt = s.startedAt;
     const duration =
@@ -385,7 +418,14 @@ function renderDetail(container, jobId) {
 
   function renderAll() {
     if (!summary) return;
-    titleText.textContent = summary.type === 'video' ? '视频压缩任务' : '图片压缩任务';
+    titleText.textContent =
+      summary.type === 'video'
+        ? '视频压缩任务'
+        : summary.type === 'audio'
+          ? '音频压缩任务'
+          : summary.type === 'doc'
+            ? '文档瘦身任务'
+            : '图片压缩任务';
     subText.textContent = summary.folder || summary.title || '';
     renderSummary();
     renderItems();

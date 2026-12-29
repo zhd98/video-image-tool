@@ -11,6 +11,16 @@ import { getEffectivePolicy } from './performance.js';
 import { previewSingleImage } from './image.js';
 import { normalizeRenameOptions, buildRenamePlan, applyRename, getLastRenameUndo, undoLastRename } from './rename.js';
 import { toolTrimVideo, toolExtractAudio, toolVideoToClip, toolConcatVideos } from './tools.js';
+import { toolImagesToPdf } from './docs.js';
+import {
+  analyzeFolderSpace,
+  findDuplicates,
+  recycleSelectedFiles,
+  buildOrganizePlan,
+  applyOrganize,
+  getLastOrganizeUndo,
+  undoLastOrganize,
+} from './audit.js';
 import {
   WEB_DIR,
   DATA_DIR,
@@ -161,7 +171,7 @@ async function handleConfigSave(body) {
     presets: Array.isArray(config.presets) ? config.presets : [],
   };
   if (input.engines && typeof input.engines === 'object') {
-    for (const key of ['ffmpeg', 'ffprobe', 'magick', 'cwebp', 'pngquant', 'oxipng', 'cjpegli', 'cjxl', 'avifenc']) {
+    for (const key of ['ffmpeg', 'ffprobe', 'magick', 'cwebp', 'pngquant', 'oxipng', 'cjpegli', 'cjxl', 'avifenc', 'gs']) {
       if (typeof input.engines[key] === 'string') {
         next.engines[key] = input.engines[key].trim();
       }
@@ -309,6 +319,12 @@ async function handleApi(req, res, url) {
 
   if (method === 'GET' && pathname === '/api/rename/undo-info') {
     const info = await getLastRenameUndo();
+    sendJson(res, 200, { ok: true, undo: info });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/organize/undo-info') {
+    const info = await getLastOrganizeUndo();
     sendJson(res, 200, { ok: true, undo: info });
     return;
   }
@@ -544,6 +560,96 @@ async function handleApi(req, res, url) {
         return;
       }
       sendJson(res, 201, { ok: true, job: r.job });
+      return;
+    }
+
+    if (pathname === '/api/jobs/audio') {
+      const r = await jobs.createAudioJob(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '创建任务失败' });
+        return;
+      }
+      sendJson(res, 201, { ok: true, job: r.job });
+      return;
+    }
+
+    if (pathname === '/api/jobs/doc') {
+      const r = await jobs.createDocJob(body, config);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '创建任务失败' });
+        return;
+      }
+      sendJson(res, 201, { ok: true, job: r.job });
+      return;
+    }
+
+    if (pathname === '/api/docs/images-to-pdf') {
+      const r = await toolImagesToPdf(body);
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '合并 PDF 失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/audit/space') {
+      const r = await analyzeFolderSpace(body || {});
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '分析失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/audit/duplicates') {
+      const r = await findDuplicates(body || {});
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '查重失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/audit/recycle') {
+      const r = await recycleSelectedFiles({ files: body.files, config });
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '移入回收目录失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/organize/preview') {
+      const r = await buildOrganizePlan(body || {});
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '预览归档失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/organize/apply') {
+      const r = await applyOrganize(body || {});
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '执行归档失败' });
+        return;
+      }
+      sendJson(res, 200, r);
+      return;
+    }
+
+    if (pathname === '/api/organize/undo') {
+      const r = await undoLastOrganize();
+      if (!r.ok) {
+        sendJson(res, 400, { error: r.error || '撤销归档失败' });
+        return;
+      }
+      sendJson(res, 200, r);
       return;
     }
 

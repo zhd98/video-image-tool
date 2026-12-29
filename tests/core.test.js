@@ -10,6 +10,8 @@ import { isNightTime, getEffectivePolicy } from '../server/performance.js';
 import { scanFolder, getDirStats, getDiskFreeBytes, listSystemFonts } from '../server/scan.js';
 import { normalizeRenameOptions, buildRenamePlan, applyRename, undoLastRename } from '../server/rename.js';
 import { normalizeImageOptions } from '../server/image.js';
+import { normalizeDocOptions, toolImagesToPdf } from '../server/docs.js';
+import { analyzeFolderSpace, findDuplicates, buildOrganizePlan, applyOrganize, undoLastOrganize } from '../server/audit.js';
 import { detectEngines } from '../server/engines.js';
 import { DEFAULT_CONFIG } from '../server/config.js';
 
@@ -145,4 +147,67 @@ test('system fonts: enumerates installed OS fonts', async () => {
   assert.ok(Array.isArray(fonts.all));
   assert.ok(Array.isArray(fonts.recommended));
   assert.ok(fonts.all.length > 0, 'should detect at least one system font');
+});
+
+test('docs: normalizeDocOptions & pure-Node images-to-PDF generation', async () => {
+  const state = await detectEngines(DEFAULT_CONFIG);
+  assert.ok(state.engines.gs, 'missing gs engine entry');
+  const docNorm = normalizeDocOptions({ officeQuality: 80, sourceFormats: ['pptx', 'docx'] }, state);
+  assert.equal(docNorm.ok, true);
+  assert.deepEqual(docNorm.scanExts, ['pptx', 'docx']);
+
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ffw-test-pdf-'));
+  try {
+    const icon = path.resolve('web/icons/icon-192.png');
+    const res = await toolImagesToPdf({
+      files: [icon, icon],
+      outputDir: tmp,
+      outputName: 'merged-test',
+      quality: 80,
+      maxDim: 1000,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.pages, 2);
+    assert.ok(res.size > 1000);
+    const head = (await fsp.readFile(res.output)).subarray(0, 8).toString('latin1');
+    assert.ok(head.startsWith('%PDF-1.4'));
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('audit: space analysis, exact/similar duplicate detection, and organize + undo', async () => {
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'ffw-test-audit-'));
+  try {
+    const icon = path.resolve('web/icons/icon-192.png');
+    await fsp.copyFile(icon, path.join(tmp, 'a.png'));
+    await fsp.copyFile(icon, path.join(tmp, 'b.png'));
+    await fsp.writeFile(path.join(tmp, 'note.txt'), 'hello world');
+
+    const space = await analyzeFolderSpace({ folder: tmp, recursive: true });
+    assert.equal(space.ok, true);
+    assert.equal(space.totalFiles, 3);
+    assert.ok(space.largest.length === 3);
+
+    const dups = await findDuplicates({ folder: tmp, recursive: true, mode: 'both', maxDistance: 6 });
+    assert.equal(dups.ok, true);
+    assert.equal(dups.exactGroups.length, 1);
+    assert.equal(dups.exactGroups[0].count, 2);
+
+    const plan = await buildOrganizePlan({ folder: tmp, recursive: false, scheme: 'type', kind: 'all' });
+    assert.equal(plan.ok, true);
+    assert.equal(plan.counts.changed, 3);
+
+    const applied = await applyOrganize({ folder: tmp, recursive: false, scheme: 'type', kind: 'all' });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.moved, 3);
+    assert.equal(fs.existsSync(path.join(tmp, '图片', 'a.png')), true);
+
+    const undone = await undoLastOrganize();
+    assert.equal(undone.ok, true);
+    assert.equal(undone.restored, 3);
+    assert.equal(fs.existsSync(path.join(tmp, 'a.png')), true);
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
 });

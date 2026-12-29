@@ -303,6 +303,7 @@ export function normalizeVideoOptions(raw, enginesState) {
       : '128',
     keepStreams: !!input.keepStreams,
     hdrToSdr: !!input.hdrToSdr,
+    fullGpuPipeline: !!input.fullGpuPipeline,
     skipIfLarger: !!input.skipIfLarger,
     outputMode: input.outputMode === 'folder' ? 'folder' : 'inplace',
     outputDir: typeof input.outputDir === 'string' ? input.outputDir.trim() : '',
@@ -358,24 +359,52 @@ export function normalizeVideoOptions(raw, enginesState) {
   return { ok: true, options, encoder, scanExts, notes };
 }
 
-function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads }) {
+function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads, useFullGpu = false }) {
+  const canCuda = useFullGpu && encoder.vendor === 'nvenc' && !options.hdrToSdr && !options.fps;
+  const canQsv = useFullGpu && encoder.vendor === 'qsv' && !options.hdrToSdr && !options.fps;
   const filters = [];
-  if (options.maxWidth && options.maxHeight) {
-    filters.push(
-      `scale=w='min(${options.maxWidth},iw)':h='min(${options.maxHeight},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`
-    );
-  } else if (options.maxWidth) {
-    filters.push(`scale=w='min(${options.maxWidth},iw)':h=-2`);
-  } else if (options.maxHeight) {
-    filters.push(`scale=w=-2:h='min(${options.maxHeight},ih)'`);
+
+  if (canCuda) {
+    if (options.maxWidth && options.maxHeight) {
+      filters.push(
+        `scale_cuda=w='min(${options.maxWidth},iw)':h='min(${options.maxHeight},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`
+      );
+    } else if (options.maxWidth) {
+      filters.push(`scale_cuda=w='min(${options.maxWidth},iw)':h=-2`);
+    } else if (options.maxHeight) {
+      filters.push(`scale_cuda=w=-2:h='min(${options.maxHeight},ih)'`);
+    }
+  } else if (canQsv) {
+    if (options.maxWidth && options.maxHeight) {
+      filters.push(`scale_qsv=w='min(${options.maxWidth},iw)':h='min(${options.maxHeight},ih)'`);
+    } else if (options.maxWidth) {
+      filters.push(`scale_qsv=w='min(${options.maxWidth},iw)':h=-2`);
+    } else if (options.maxHeight) {
+      filters.push(`scale_qsv=w=-2:h='min(${options.maxHeight},ih)'`);
+    }
+  } else {
+    if (options.maxWidth && options.maxHeight) {
+      filters.push(
+        `scale=w='min(${options.maxWidth},iw)':h='min(${options.maxHeight},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`
+      );
+    } else if (options.maxWidth) {
+      filters.push(`scale=w='min(${options.maxWidth},iw)':h=-2`);
+    } else if (options.maxHeight) {
+      filters.push(`scale=w=-2:h='min(${options.maxHeight},ih)'`);
+    }
+    if (options.fps > 0) filters.push(`fps=${options.fps}`);
+    if (options.hdrToSdr) {
+      filters.push('colorspace=all=bt709:iall=bt2020:fast=1');
+    }
+    filters.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
   }
-  if (options.fps > 0) filters.push(`fps=${options.fps}`);
-  if (options.hdrToSdr) {
-    filters.push('colorspace=all=bt709:iall=bt2020:fast=1');
-  }
-  filters.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
 
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-progress', 'pipe:1', '-nostats'];
+  if (canCuda) {
+    args.push('-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda');
+  } else if (canQsv) {
+    args.push('-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv');
+  }
   if (ffmpegThreads > 0 && !encoder.gpu) args.push('-threads', String(ffmpegThreads));
   if (passLogFile) args.push('-passlogfile', passLogFile);
   args.push('-i', input);
@@ -431,7 +460,9 @@ function buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFi
       args.push('-crf', String(options.crf));
     }
   }
-  args.push('-pix_fmt', 'yuv420p');
+  if (!canCuda && !canQsv) {
+    args.push('-pix_fmt', 'yuv420p');
+  }
   if (encoder.tag && options.container === 'mp4') args.push(...encoder.tag);
 
   if (pass === 1) {
@@ -498,9 +529,9 @@ export async function compressVideo({ engines, options, encoder, input, output, 
     }
   };
 
-  const runPass = async (pass, mapFrac) => {
+  const runPass = async (pass, mapFrac, useFullGpu = false) => {
     const ffmpegThreads = policy && policy.ffmpegThreads > 0 ? policy.ffmpegThreads : 0;
-    const args = buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads });
+    const args = buildArgs({ options, encoder, input, output, videoKbps, pass, passLogFile, ffmpegThreads, useFullGpu });
     let lastUs = 0;
     const onStdoutLine = (line) => {
       if (line.startsWith('out_time_us=')) {
@@ -528,17 +559,24 @@ export async function compressVideo({ engines, options, encoder, input, output, 
     });
     if (r.killed || (job && job.cancelled)) throw cancelledError();
     if (r.code !== 0) {
+      if (useFullGpu) {
+        // Automatic fallback to rock-solid CPU decode + GPU encode
+        await fsp.rm(output, { force: true }).catch(() => {});
+        return await runPass(pass, mapFrac, false);
+      }
       throw new Error(`ffmpeg 视频编码失败：${tailText(r.stderr || r.stdout) || `退出码 ${r.code}`}`);
     }
   };
 
+  const wantFullGpu = !!(options.fullGpuPipeline && (encoder.vendor === 'nvenc' || encoder.vendor === 'qsv') && !options.hdrToSdr && !options.fps);
+
   try {
     if (twoPass) {
-      await runPass(1, (f) => f * 0.5);
+      await runPass(1, (f) => f * 0.5, false);
       if (job && job.cancelled) throw cancelledError();
-      await runPass(2, (f) => 0.5 + f * 0.5);
+      await runPass(2, (f) => 0.5 + f * 0.5, false);
     } else {
-      await runPass(0, (f) => f);
+      await runPass(0, (f) => f, wantFullGpu);
     }
   } finally {
     await cleanupPassLogs();

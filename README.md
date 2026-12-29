@@ -20,16 +20,26 @@
   - 支持 `JPG / PNG / WebP / AVIF / JXL / GIF（含动图）/ HEIC / BMP / TIFF`，支持**源格式过滤**（例如仅扫描 `.png` 转 `.webp` 并跳过其他格式）。
   - 支持 **压缩后变大则跳过**、**单图试压左右对比预览**、**目标体积（KB）二分质量搜索**、内置与自定义快捷预设。
   - 内置高性能 `sharp (libvips)`，并解耦适配四大特种引擎：**`cjpegli`（Jpegli）**、**`cjxl`（JPEG XL）**、**`avifenc`（libavif）**、**`oxipng`**，以及 `cwebp`、`pngquant`、`ImageMagick`、`ffmpeg`。
-- **视频压缩（CPU + GPU 硬件加速真实探测）**：
-  - 自动探测并实测本机可用 GPU 硬件编码器：**NVIDIA NVENC**（`h264_nvenc`/`hevc_nvenc`/`av1_nvenc`）、**Intel QSV**、**AMD AMF**、**Apple VideoToolbox**，以及 CPU 软件编码（`libx264`/`libx265`/`libsvtav1`）。
+- **视频压缩（CPU + GPU 全链路硬件加速真实探测）**：
+  - 自动探测并实测本机可用 GPU 硬件编码器：**NVIDIA NVENC**（`h264_nvenc`/`hevc_nvenc`/`av1_nvenc`）、**Intel QSV**、**AMD AMF**、**Apple VideoToolbox**，以及 CPU 软件编码（`libx264`/`libx265`/`libsvtav1`）；支持 **全链路 GPU 硬解 + 硬缩放**（NVIDIA CUDA / Intel QSV，遇不兼容片源自动回退软解）。
   - 支持**源格式过滤**、**MP4 / MKV / WebM** 容器输出、**保留多音轨与内嵌字幕**、**HDR 转 SDR**、**压缩后变大则跳过**、CRF 质量模式与目标体积（MB）码率控制。
+- **批量音频压缩（`#/audio`，复用 `ffmpeg`）**：
+  - 支持 `WAV / FLAC / MP3 / M4A / AAC / OGG / OPUS / WMA / AIFF / AMR / APE` 转 **Opus / AAC (.m4a) / MP3 / FLAC**，支持单声道/采样率设置与语音/会议/音乐省空间归档预设（WAV 会议录音转 Opus 48k 单声道可省 90%+）。
+- **文档瘦身与合并（`#/docs`）**：
+  - **Office 文档内嵌图片瘦身（零外部依赖）**：无需安装 Office 或 LibreOffice，直接解包压缩 `.pptx` / `.docx` / `.xlsx` 内部高清图片并重新封包，排版 100% 不变；
+  - **多图一键合并为压缩 PDF（纯内置零依赖）**：将手机拍摄的票据、讲义截图直接压成紧凑 PDF；
+  - **PDF 降采样压缩**：解耦适配可选引擎 **Ghostscript（`gswin64c` / `gs`）**，提供 72/150/300 DPI 档位。
+- **空间体检 & 重复/相似图片查重（`#/audit`）**：
+  - 一键扫描目录内各文件类型/扩展名空间占比与 Top 50 大文件；
+  - 支持 **SHA-256 精确查重（全文件类型）** 与 **64 位感知哈希（dHash）相似图片查重**（找出手机连拍/网页重复保存图），带缩略图对比并一键安全移入回收目录。
 - **日夜分时段后台调度与队列稳定性**：
   - 支持 **自动分时段（默认夜间 `23:00–07:00` 高强度、白天低打扰）**、始终低占用、均衡、全速 4 种策略；任务运行中每 30 秒自动检测时段并动态调整并发数、线程数与进程优先级（`PRIORITY_BELOW_NORMAL`）。
   - 支持 **暂停 / 继续**、**失败/中断任务一键重试续传**（逐文件状态落盘）、**磁盘剩余空间预检**、**Screen Wake Lock 防息屏**、运行中关闭窗口二次确认与 PWA 桌面完成通知。
 - **媒体衍生工具（`#/tools`）**：
   - 视频无损剪切 / 精准截取、批量提取音频（MP3 / AAC / FLAC / WAV / 原音轨拷贝）、视频转高质量 GIF / 动态 WebP / 截封面图、同编码视频无损合并（Concat）。
-- **批量重命名（预览 + 元数据变量 + 一键撤销）**：
-  - 支持模板、正则替换、大小写、前后缀与元数据变量（`{mtime_date}`、`{res}`、`{width}`、`{height}`、`{codec}`），两阶段临时改名防冲突并支持**一键撤销上次重命名**。
+- **批量重命名 & 按日期/类型自动分目录归档（`#/rename`）**：
+  - 支持模板、正则替换、大小写、前后缀与元数据变量（`{mtime_date}`、`{res}`、`{width}`、`{height}`、`{codec}`），两阶段临时改名防冲突并支持**一键撤销**；
+  - 内置**按日期（`YYYY/YYYY-MM`）或文件类型自动分目录归档整理**，先预览再执行，同样支持一键撤销。
 
 ---
 
@@ -94,6 +104,7 @@
 | `cwebp` | 可选图片后端 | Google libwebp 专用编码器 | [WebP 官方下载](https://developers.google.com/speed/webp/download) |
 | `pngquant` | 可选图片后端 | PNG 有损调色板量化压缩 | [pngquant 官网](https://pngquant.org/) |
 | `ImageMagick` | 可选兜底后端 | 支持 200+ 冷门格式读写（HEIC / PSD / TIFF / BMP 等） | [ImageMagick 官方下载](https://imagemagick.org/script/download.php) |
+| `Ghostscript` | 可选 PDF 后端 | PDF 降采样压缩（72/150/300 DPI）；Office 瘦身与多图合 PDF 无需安装 | [Ghostscript 官方下载](https://ghostscript.com/releases/gsdnld.html) |
 
 > macOS / Linux 示例安装：
 > ```bash

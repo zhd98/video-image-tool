@@ -14,6 +14,10 @@ function escapeRegExp(s) {
 function exeNames(base) {
   const names = [`${base}${EXE}`];
   if (base === 'magick') names.push(`convert${EXE}`);
+  if (base === 'gs') {
+    if (isWindows) return ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'];
+    return ['gs'];
+  }
   return names;
 }
 
@@ -27,6 +31,7 @@ const SPECS = {
   cjpegli: { key: 'cjpegli', label: 'Jpegli (cjpegli)', names: exeNames('cjpegli'), verify: verifyCjpegli },
   cjxl: { key: 'cjxl', label: 'JPEG XL (cjxl)', names: exeNames('cjxl'), verify: verifyCjxl },
   avifenc: { key: 'avifenc', label: 'libavif (avifenc)', names: exeNames('avifenc'), verify: verifyAvifenc },
+  gs: { key: 'gs', label: 'Ghostscript', names: exeNames('gs'), verify: verifyGhostscript },
 };
 
 async function probeGpuEncoder(bin, codec) {
@@ -207,6 +212,15 @@ async function verifyAvifenc(bin) {
   if (!/avif/i.test(text)) return { ok: false, error: '不是有效的 avifenc' };
   const m = text.match(/Version:\s*(\S+)/i) || text.match(/(\d+\.\d+\.\d+)/);
   return { ok: true, version: m ? m[1] : '' };
+}
+
+async function verifyGhostscript(bin) {
+  const r = await runProcess(bin, ['--version'], { timeoutMs: 8000 });
+  const text = `${r.stdout}\n${r.stderr}`.trim();
+  if (r.code !== 0) return { ok: false, error: `执行失败：${tailText(text)}` };
+  const m = text.match(/(\d+\.\d+(?:\.\d+)?)/);
+  if (!m) return { ok: false, error: '不是有效的 Ghostscript' };
+  return { ok: true, version: m[1] };
 }
 
 async function manualCandidates(manualValue, names) {
@@ -519,7 +533,7 @@ export async function detectEngines(config) {
   const paths = (config && config.engines) || {};
   const sharpInfo = await loadSharp();
 
-  const [ffmpeg, ffprobe, magick, cwebp, pngquant, oxipng, cjpegli, cjxl, avifenc] = await Promise.all([
+  const [ffmpeg, ffprobe, magick, cwebp, pngquant, oxipng, cjpegli, cjxl, avifenc, gs] = await Promise.all([
     findEngine(SPECS.ffmpeg, paths.ffmpeg),
     findEngine(SPECS.ffprobe, paths.ffprobe),
     findEngine(SPECS.magick, paths.magick),
@@ -529,6 +543,7 @@ export async function detectEngines(config) {
     findEngine(SPECS.cjpegli, paths.cjpegli),
     findEngine(SPECS.cjxl, paths.cjxl),
     findEngine(SPECS.avifenc, paths.avifenc),
+    findEngine(SPECS.gs, paths.gs),
   ]);
 
   let ffprobeFinal = ffprobe;
@@ -660,6 +675,16 @@ export async function detectEngines(config) {
       source: avifenc.source || '',
       error: avifenc.available ? null : avifenc.error || null,
       warning: avifenc._manualFailed ? `指定路径无效（${avifenc._manualFailed}），已自动识别其他位置` : null,
+    },
+    gs: {
+      key: 'gs',
+      name: 'Ghostscript',
+      available: gs.available,
+      path: gs.path || '',
+      version: gs.version || '',
+      source: gs.source || '',
+      error: gs.available ? null : gs.error || null,
+      warning: gs._manualFailed ? `指定路径无效（${gs._manualFailed}），已自动识别其他位置` : null,
     },
   };
 

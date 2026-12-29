@@ -17,6 +17,7 @@ export const DEFAULT_CONFIG = {
     cjpegli: '',
     cjxl: '',
     avifenc: '',
+    gs: '',
   },
   recycleDir: '',
   autoShutdownOnClose: true,

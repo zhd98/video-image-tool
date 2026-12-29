@@ -3,7 +3,10 @@ import { get } from './api.js';
 import { initStore, store, onUpdate } from './store.js';
 import { viewImages } from './views/images.js';
 import { viewVideos } from './views/videos.js';
+import { viewAudio } from './views/audio.js';
+import { viewDocs } from './views/docs.js';
 import { viewTools } from './views/tools.js';
+import { viewAudit } from './views/audit.js';
 import { viewRename } from './views/rename.js';
 import { viewEngines } from './views/engines.js';
 import { viewJobs } from './views/jobs.js';
@@ -244,8 +247,11 @@ function renderTopbarControls() {
 const TITLES = {
   images: '图片压缩',
   videos: '视频压缩',
+  audio: '音频压缩',
+  docs: '文档瘦身',
   tools: '媒体工具',
-  rename: '批量重命名',
+  audit: '空间体检与查重',
+  rename: '批量重命名与归档',
   engines: '引擎与设置',
   jobs: '任务',
 };
@@ -285,7 +291,7 @@ function renderHeader() {
       )
     );
   }
-  for (const key of ['cjpegli', 'cjxl', 'avifenc', 'oxipng']) {
+  for (const key of ['cjpegli', 'cjxl', 'avifenc', 'oxipng', 'gs']) {
     const eng = engines[key];
     if (!eng || !eng.available) continue;
     chipsEl.append(
@@ -331,7 +337,7 @@ function parseRoute() {
 function renderRoute() {
   if (!store.status) return;
   const { section, param } = parseRoute();
-  const valid = ['images', 'videos', 'tools', 'rename', 'engines', 'jobs'];
+  const valid = ['images', 'videos', 'audio', 'docs', 'tools', 'audit', 'rename', 'engines', 'jobs'];
   if (!valid.includes(section)) {
     location.hash = '#/images';
     return;
@@ -355,7 +361,10 @@ function renderRoute() {
   try {
     if (section === 'images') cleanup = viewImages(viewEl);
     else if (section === 'videos') cleanup = viewVideos(viewEl);
+    else if (section === 'audio') cleanup = viewAudio(viewEl);
+    else if (section === 'docs') cleanup = viewDocs(viewEl);
     else if (section === 'tools') cleanup = viewTools(viewEl);
+    else if (section === 'audit') cleanup = viewAudit(viewEl);
     else if (section === 'rename') cleanup = viewRename(viewEl);
     else if (section === 'engines') cleanup = viewEngines(viewEl);
     else if (section === 'jobs') cleanup = viewJobs(viewEl, param);

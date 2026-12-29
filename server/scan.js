@@ -6,6 +6,8 @@ import { isWindows, isMac, statSafe } from './util.js';
 
 export const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff'];
 export const VIDEO_EXTS = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', '3gp'];
+export const AUDIO_EXTS = ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff', 'aif', 'amr', 'ape', 'mka'];
+export const DOC_EXTS = ['pdf', 'pptx', 'docx', 'xlsx'];
 
 export const FORMAT_TO_EXTS = {
   jpeg: ['jpg', 'jpeg'],

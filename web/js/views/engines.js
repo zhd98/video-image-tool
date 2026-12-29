@@ -74,6 +74,13 @@ const ENGINE_META = [
     pathLabel: 'oxipng 路径或所在文件夹',
     downloadUrl: 'https://github.com/shssoichiro/oxipng/releases',
   },
+  {
+    key: 'gs',
+    name: 'Ghostscript',
+    desc: '可选 PDF 压缩引擎（Windows 为 gswin64c.exe，macOS/Linux 为 gs）：用于扫描件/电子书 PDF 降采样瘦身；Office 文档瘦身与图片合 PDF 无需安装。',
+    pathLabel: 'Ghostscript 路径或 bin 文件夹',
+    downloadUrl: 'https://ghostscript.com/releases/gsdnld.html',
+  },
 ];
 
 const FORMAT_LABEL = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP', avif: 'AVIF', jxl: 'JXL', gif: 'GIF' };

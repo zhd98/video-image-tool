@@ -29,6 +29,8 @@ import {
   VIDEO_ENCODERS,
   VIDEO_EXTS,
 } from './video.js';
+import { normalizeAudioOptions, compressAudio, AUDIO_FORMATS } from './audio.js';
+import { normalizeDocOptions, compressDocument } from './docs.js';
 import {
   scanFolder,
   buildExcludePaths,
@@ -219,7 +221,7 @@ export async function initializeJobs() {
       : [];
     const job = {
       id: s.id,
-      type: s.type === 'video' ? 'video' : 'image',
+      type: ['image', 'video', 'audio', 'doc'].includes(s.type) ? s.type : 'image',
       title: s.title || s.folder || '',
       folder: s.folder || '',
       options: s.options && typeof s.options === 'object' ? s.options : {},
@@ -532,9 +534,74 @@ async function validateOutputDir(rawValue, folder) {
   return { ok: true, path: abs };
 }
 
+function computeAudioFinalPath(job, item, targetExt) {
+  const opts = job.options;
+  const srcExt = path.extname(item.srcPath).slice(1).toLowerCase();
+  const srcBase = path.basename(item.srcPath, path.extname(item.srcPath));
+  const srcDir = path.dirname(item.srcPath);
+
+  if (opts.outputMode === 'inplace') {
+    if (srcExt === targetExt) {
+      job.claims.add(pathKey(item.srcPath));
+      return { finalPath: item.srcPath, outExt: targetExt };
+    }
+    const candidate = resolveAvailable(job, path.join(srcDir, `${srcBase}.${targetExt}`));
+    return { finalPath: candidate, outExt: targetExt };
+  }
+
+  const relDirPosix =
+    item.relPath.includes('/') ? item.relPath.slice(0, item.relPath.lastIndexOf('/')) : '';
+  const relDirFs = relDirPosix ? relDirPosix.split('/').join(path.sep) : '';
+  const ctx = {
+    name: srcBase,
+    ext: srcExt,
+    index: item.index + 1,
+    date: todayStamp(),
+    parent: path.basename(srcDir),
+  };
+  let base = sanitizeName(applyTemplate(opts.template, ctx));
+  if (!base || base === '_') base = sanitizeName(srcBase);
+  const finalPath = path.join(opts.outputDir, relDirFs, `${base}.${targetExt}`);
+  if (!claim(job, finalPath)) {
+    throw new Error(`输出文件名冲突：${path.basename(finalPath)}`);
+  }
+  return { finalPath, outExt: targetExt };
+}
+
+function computeDocFinalPath(job, item) {
+  const opts = job.options;
+  const srcExt = path.extname(item.srcPath).slice(1).toLowerCase();
+  const srcBase = path.basename(item.srcPath, path.extname(item.srcPath));
+  const srcDir = path.dirname(item.srcPath);
+
+  if (opts.outputMode === 'inplace') {
+    job.claims.add(pathKey(item.srcPath));
+    return { finalPath: item.srcPath, outExt: srcExt };
+  }
+
+  const relDirPosix =
+    item.relPath.includes('/') ? item.relPath.slice(0, item.relPath.lastIndexOf('/')) : '';
+  const relDirFs = relDirPosix ? relDirPosix.split('/').join(path.sep) : '';
+  const ctx = {
+    name: srcBase,
+    ext: srcExt,
+    index: item.index + 1,
+    date: todayStamp(),
+    parent: path.basename(srcDir),
+  };
+  let base = sanitizeName(applyTemplate(opts.template, ctx));
+  if (!base || base === '_') base = sanitizeName(srcBase);
+  const finalPath = path.join(opts.outputDir, relDirFs, `${base}.${srcExt}`);
+  if (!claim(job, finalPath)) {
+    throw new Error(`输出文件名冲突：${path.basename(finalPath)}`);
+  }
+  return { finalPath, outExt: srcExt };
+}
+
 function newJob(type, folder, options, extra) {
+  const prefix = type === 'video' ? 'vid' : type === 'audio' ? 'aud' : type === 'doc' ? 'doc' : 'img';
   return {
-    id: `${type === 'video' ? 'vid' : 'img'}-${Date.now().toString(36)}-${randomToken(2)}`,
+    id: `${prefix}-${Date.now().toString(36)}-${randomToken(2)}`,
     type,
     title: folder,
     folder,
@@ -784,6 +851,136 @@ export async function createVideoJob(raw, config) {
   return { ok: true, job: serializeSummary(job) };
 }
 
+export async function createAudioJob(raw, config) {
+  if (config) runtimeConfig = config;
+  const enginesState = getEnginesState();
+  const norm = normalizeAudioOptions(raw, enginesState);
+  if (!norm.ok) return { ok: false, error: norm.error };
+
+  const options = norm.options;
+  const explicitFiles = Array.isArray(raw && raw.files) ? raw.files.filter((x) => typeof x === 'string' && x.trim()) : [];
+  let folder = '';
+  let scan;
+
+  if (explicitFiles.length > 0) {
+    scan = await buildScanFromExplicitFiles(explicitFiles, norm.scanExts, options.minSizeKb);
+    if (!scan.count) return { ok: false, error: '所选文件中没有匹配条件的音频' };
+    folder = scan.folder;
+    if (options.outputMode === 'folder') {
+      const outRes = await validateOutputDir(options.outputDir, folder);
+      if (!outRes.ok) return { ok: false, error: outRes.error };
+      options.outputDir = outRes.path;
+    }
+  } else {
+    const folderRes = await validateFolder(raw && raw.folder);
+    if (!folderRes.ok) return { ok: false, error: folderRes.error };
+    folder = folderRes.path;
+    if (options.outputMode === 'folder') {
+      const outRes = await validateOutputDir(options.outputDir, folder);
+      if (!outRes.ok) return { ok: false, error: outRes.error };
+      options.outputDir = outRes.path;
+    }
+    const recycleDir = path.resolve(getRecycleDir(config));
+    const excludePaths = buildExcludePaths(
+      { outputMode: options.outputMode, outputDir: options.outputDir, recycleDirAbs: recycleDir, dataDirAbs: DATA_DIR },
+      folder
+    );
+    try {
+      scan = await scanFolder({ folder, recursive: options.recursive, extensions: norm.scanExts, minSizeKb: options.minSizeKb, excludePaths });
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+    if (!scan.count) return { ok: false, error: '未找到匹配的音频文件（请检查文件夹、源格式过滤或最小大小限制）' };
+  }
+
+  const targetDirForDisk = options.outputMode === 'folder' ? options.outputDir : folder;
+  const freeBytes = await getDiskFreeBytes(targetDirForDisk);
+  if (freeBytes != null && freeBytes < 50 * 1024 * 1024) {
+    return { ok: false, error: '目标磁盘剩余空间不足 50 MB，请清理空间后再试' };
+  }
+
+  const recycleDir = path.resolve(getRecycleDir(config));
+  const title = explicitFiles.length > 0 ? `已选 ${scan.count} 个音频文件` : folder;
+  const job = newJob('audio', folder, options, {
+    title,
+    encoderLabel: norm.fmtSpec.label,
+    recycleDir,
+  });
+  job.items = buildItems(scan.files);
+  job.total = job.items.length;
+  job.bytesBefore = scan.totalSize;
+
+  jobs.set(job.id, job);
+  saveJobItems(job);
+  queue.push(job);
+  pump();
+  emitJobsList();
+  logOperation({ action: 'job-create', type: 'audio', id: job.id, folder, total: job.total, format: norm.fmtSpec.id });
+  return { ok: true, job: serializeSummary(job) };
+}
+
+export async function createDocJob(raw, config) {
+  if (config) runtimeConfig = config;
+  const enginesState = getEnginesState();
+  const norm = normalizeDocOptions(raw, enginesState);
+  if (!norm.ok) return { ok: false, error: norm.error };
+
+  const options = norm.options;
+  const explicitFiles = Array.isArray(raw && raw.files) ? raw.files.filter((x) => typeof x === 'string' && x.trim()) : [];
+  let folder = '';
+  let scan;
+
+  if (explicitFiles.length > 0) {
+    scan = await buildScanFromExplicitFiles(explicitFiles, norm.scanExts, options.minSizeKb);
+    if (!scan.count) return { ok: false, error: '所选文件中没有匹配条件的文档' };
+    folder = scan.folder;
+    if (options.outputMode === 'folder') {
+      const outRes = await validateOutputDir(options.outputDir, folder);
+      if (!outRes.ok) return { ok: false, error: outRes.error };
+      options.outputDir = outRes.path;
+    }
+  } else {
+    const folderRes = await validateFolder(raw && raw.folder);
+    if (!folderRes.ok) return { ok: false, error: folderRes.error };
+    folder = folderRes.path;
+    if (options.outputMode === 'folder') {
+      const outRes = await validateOutputDir(options.outputDir, folder);
+      if (!outRes.ok) return { ok: false, error: outRes.error };
+      options.outputDir = outRes.path;
+    }
+    const recycleDir = path.resolve(getRecycleDir(config));
+    const excludePaths = buildExcludePaths(
+      { outputMode: options.outputMode, outputDir: options.outputDir, recycleDirAbs: recycleDir, dataDirAbs: DATA_DIR },
+      folder
+    );
+    try {
+      scan = await scanFolder({ folder, recursive: options.recursive, extensions: norm.scanExts, minSizeKb: options.minSizeKb, excludePaths });
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+    if (!scan.count) return { ok: false, error: '未找到匹配的文档文件（PPTX / DOCX / XLSX / PDF）' };
+  }
+
+  const recycleDir = path.resolve(getRecycleDir(config));
+  const title = explicitFiles.length > 0 ? `已选 ${scan.count} 个文档` : folder;
+  const job = newJob('doc', folder, options, {
+    title,
+    backendLabel: norm.gsOk ? 'sharp + Ghostscript' : 'sharp (Office)',
+    recycleDir,
+  });
+  job.items = buildItems(scan.files);
+  job.total = job.items.length;
+  job.bytesBefore = scan.totalSize;
+
+  jobs.set(job.id, job);
+  saveJobItems(job);
+  queue.push(job);
+  pump();
+  emitJobsList();
+  logOperation({ action: 'job-create', type: 'doc', id: job.id, folder, total: job.total });
+  return { ok: true, job: serializeSummary(job) };
+}
+
 export async function previewScan(body, config) {
   const input = body && typeof body === 'object' ? body : {};
   const kind = input.kind;
@@ -878,6 +1075,75 @@ export async function previewScan(body, config) {
       encoder: { id: norm.encoder.id, label: norm.encoder.label, desc: norm.encoder.desc },
       notes: norm.notes,
       encoders: enginesState.engines.ffmpeg.encoders || {},
+    };
+  }
+
+  if (kind === 'audio') {
+    const norm = normalizeAudioOptions(input.options || {}, enginesState);
+    if (!norm.ok) return { ok: false, error: norm.error };
+    const options = norm.options;
+    let outputDir = options.outputDir;
+    if (options.outputMode === 'folder' && outputDir) {
+      outputDir = path.resolve(outputDir);
+      if (samePath(outputDir, folder)) return { ok: false, error: '输出文件夹不能与源文件夹相同' };
+    }
+    const recycleDir = path.resolve(getRecycleDir(config));
+    const excludePaths = buildExcludePaths(
+      { outputMode: options.outputMode, outputDir, recycleDirAbs: recycleDir, dataDirAbs: DATA_DIR },
+      folder
+    );
+    let scan;
+    try {
+      scan = await scanFolder({ folder, recursive: options.recursive, extensions: norm.scanExts, minSizeKb: options.minSizeKb, excludePaths });
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+    const diskFreeBytes = await getDiskFreeBytes(options.outputMode === 'folder' && outputDir ? outputDir : folder);
+    return {
+      ok: true,
+      kind: 'audio',
+      folder,
+      count: scan.count,
+      totalSize: scan.totalSize,
+      diskFreeBytes,
+      truncated: scan.count > 150,
+      files: scan.files.slice(0, 150).map((f) => ({ relPath: f.relPath, absPath: f.absPath, size: f.size })),
+      encoder: { id: norm.fmtSpec.id, label: norm.fmtSpec.label },
+      notes: [],
+    };
+  }
+
+  if (kind === 'doc') {
+    const norm = normalizeDocOptions(input.options || {}, enginesState);
+    if (!norm.ok) return { ok: false, error: norm.error };
+    const options = norm.options;
+    let outputDir = options.outputDir;
+    if (options.outputMode === 'folder' && outputDir) {
+      outputDir = path.resolve(outputDir);
+      if (samePath(outputDir, folder)) return { ok: false, error: '输出文件夹不能与源文件夹相同' };
+    }
+    const recycleDir = path.resolve(getRecycleDir(config));
+    const excludePaths = buildExcludePaths(
+      { outputMode: options.outputMode, outputDir, recycleDirAbs: recycleDir, dataDirAbs: DATA_DIR },
+      folder
+    );
+    let scan;
+    try {
+      scan = await scanFolder({ folder, recursive: options.recursive, extensions: norm.scanExts, minSizeKb: options.minSizeKb, excludePaths });
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) };
+    }
+    const diskFreeBytes = await getDiskFreeBytes(options.outputMode === 'folder' && outputDir ? outputDir : folder);
+    return {
+      ok: true,
+      kind: 'doc',
+      folder,
+      count: scan.count,
+      totalSize: scan.totalSize,
+      diskFreeBytes,
+      truncated: scan.count > 150,
+      files: scan.files.slice(0, 150).map((f) => ({ relPath: f.relPath, absPath: f.absPath, size: f.size })),
+      notes: norm.gsOk ? [] : ['未检测到 Ghostscript，已自动跳过 PDF，仅扫描 Office 文档（PPTX/DOCX/XLSX）'],
     };
   }
 
@@ -1161,6 +1427,156 @@ async function processVideoItem(job, item, policy) {
   }
 }
 
+async function processAudioItem(job, item, policy) {
+  item.status = 'running';
+  item.startedAt = Date.now();
+  item.progress = 0;
+  const curEntry = { index: item.index, name: item.relPath, progress: 0 };
+  if (job.runningItems) job.runningItems.set(item.index, curEntry);
+  job.current = curEntry;
+  emitItem(job, item);
+  emitJob(job);
+
+  const enginesState = getEnginesState();
+  const fmtSpec = AUDIO_FORMATS[job.options.format] || AUDIO_FORMATS.opus;
+  let tempPath = null;
+
+  try {
+    const plan = computeAudioFinalPath(job, item, fmtSpec.ext);
+    item.outPath = plan.finalPath;
+    await fsp.mkdir(path.dirname(plan.finalPath), { recursive: true });
+    tempPath = makeTempPath(plan.finalPath, 'tmp', `.${plan.outExt}`);
+
+    await compressAudio({
+      engines: enginesState.engines,
+      options: job.options,
+      fmtSpec,
+      input: item.srcPath,
+      output: tempPath,
+      job,
+      policy,
+    });
+    if (job.cancelled) throw cancelledError();
+
+    const st = await statSafe(tempPath);
+    if (!st || !st.isFile() || st.size <= 0) throw new Error('音频编码输出为空');
+
+    if (job.options.skipIfLarger && st.size >= item.before) {
+      await fsp.rm(tempPath, { force: true }).catch(() => {});
+      item.outPath = item.srcPath;
+      item.after = item.before;
+      item.status = 'skipped';
+      item.error = `压缩后变大（${st.size} >= ${item.before} B），已保留原文件`;
+      item.progress = 1;
+      item.ms = Date.now() - item.startedAt;
+      job.skipped = (job.skipped || 0) + 1;
+    } else {
+      await finalizeFile(job, { srcPath: item.srcPath, finalPath: plan.finalPath, tempPath, relPath: item.relPath });
+      item.after = st.size;
+      item.status = 'done';
+      item.progress = 1;
+      item.ms = Date.now() - item.startedAt;
+      job.succeeded++;
+      job.succeededBytesBefore = (job.succeededBytesBefore || 0) + item.before;
+      job.bytesAfter += st.size;
+      logOperation({ action: 'compress-audio', job: job.id, src: item.srcPath, out: plan.finalPath, before: item.before, after: st.size, format: fmtSpec.id });
+    }
+  } catch (err) {
+    if (tempPath) await fsp.rm(tempPath, { force: true }).catch(() => {});
+    if (job.cancelled || err.cancelled) {
+      item.status = 'cancelled';
+      item.error = null;
+    } else {
+      item.status = 'failed';
+      item.error = errorMessage(err);
+      job.failed++;
+      logOperation({ action: 'compress-audio-failed', job: job.id, src: item.srcPath, error: item.error });
+    }
+  } finally {
+    if (job.runningItems) job.runningItems.delete(item.index);
+    item.progress = item.status === 'done' || item.status === 'skipped' ? 1 : 0;
+    job.done++;
+    job.current = job.runningItems && job.runningItems.size ? [...job.runningItems.values()][0] : null;
+    recomputeProgress(job);
+    emitItem(job, item);
+    emitJob(job);
+  }
+}
+
+async function processDocItem(job, item, policy) {
+  item.status = 'running';
+  item.startedAt = Date.now();
+  item.progress = 0;
+  const curEntry = { index: item.index, name: item.relPath, progress: 0 };
+  if (job.runningItems) job.runningItems.set(item.index, curEntry);
+  job.current = curEntry;
+  emitItem(job, item);
+  emitJob(job);
+
+  const enginesState = getEnginesState();
+  let tempPath = null;
+
+  try {
+    const plan = computeDocFinalPath(job, item);
+    item.outPath = plan.finalPath;
+    await fsp.mkdir(path.dirname(plan.finalPath), { recursive: true });
+    tempPath = makeTempPath(plan.finalPath, 'tmp', `.${plan.outExt}`);
+
+    await compressDocument({
+      enginesState,
+      options: job.options,
+      input: item.srcPath,
+      output: tempPath,
+      job,
+      policy,
+    });
+    if (job.cancelled) throw cancelledError();
+
+    const st = await statSafe(tempPath);
+    if (!st || !st.isFile() || st.size <= 0) throw new Error('文档输出为空');
+
+    if (job.options.skipIfLarger && st.size >= item.before) {
+      await fsp.rm(tempPath, { force: true }).catch(() => {});
+      item.outPath = item.srcPath;
+      item.after = item.before;
+      item.status = 'skipped';
+      item.error = '文档已接近最优（压缩后未变小），已保留原文件';
+      item.progress = 1;
+      item.ms = Date.now() - item.startedAt;
+      job.skipped = (job.skipped || 0) + 1;
+    } else {
+      await finalizeFile(job, { srcPath: item.srcPath, finalPath: plan.finalPath, tempPath, relPath: item.relPath });
+      item.after = st.size;
+      item.status = 'done';
+      item.progress = 1;
+      item.ms = Date.now() - item.startedAt;
+      job.succeeded++;
+      job.succeededBytesBefore = (job.succeededBytesBefore || 0) + item.before;
+      job.bytesAfter += st.size;
+      logOperation({ action: 'compress-doc', job: job.id, src: item.srcPath, out: plan.finalPath, before: item.before, after: st.size });
+    }
+  } catch (err) {
+    if (tempPath) await fsp.rm(tempPath, { force: true }).catch(() => {});
+    if (job.cancelled || err.cancelled) {
+      item.status = 'cancelled';
+      item.error = null;
+    } else {
+      item.status = 'failed';
+      item.error = errorMessage(err);
+      job.failed++;
+      logOperation({ action: 'compress-doc-failed', job: job.id, src: item.srcPath, error: item.error });
+    }
+  } finally {
+    if (job.runningItems) job.runningItems.delete(item.index);
+    item.progress = item.status === 'done' || item.status === 'skipped' ? 1 : 0;
+    job.done++;
+    job.current = job.runningItems && job.runningItems.size ? [...job.runningItems.values()][0] : null;
+    recomputeProgress(job);
+    emitItem(job, item);
+    emitJob(job);
+  }
+}
+
 async function runJob(job) {
   job.status = 'running';
   job.startedAt = Date.now();
@@ -1172,6 +1588,10 @@ async function runJob(job) {
       await runWorkers(job, (item, policy) => processImageItem(job, item, policy));
     } else if (job.type === 'video') {
       await runWorkers(job, (item, policy) => processVideoItem(job, item, policy));
+    } else if (job.type === 'audio') {
+      await runWorkers(job, (item, policy) => processAudioItem(job, item, policy));
+    } else if (job.type === 'doc') {
+      await runWorkers(job, (item, policy) => processDocItem(job, item, policy));
     } else {
       throw new Error(`未知任务类型：${job.type}`);
     }

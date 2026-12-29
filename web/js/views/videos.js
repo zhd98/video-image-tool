@@ -31,6 +31,7 @@ const DEFAULTS = {
   audio: '128',
   keepStreams: false,
   hdrToSdr: false,
+  fullGpuPipeline: false,
   skipIfLarger: true,
   outputMode: 'inplace',
   outputDir: '',
@@ -465,6 +466,15 @@ export function viewVideos(container) {
     },
   });
 
+  const fullGpuChk = checkbox({
+    label: '全链路 GPU 硬解 + 硬缩放（NVIDIA CUDA / Intel QSV，不兼容自动回退软解）',
+    checked: !!state.fullGpuPipeline,
+    onChange: (v) => {
+      state.fullGpuPipeline = v;
+      persist();
+    },
+  });
+
   const skipLargerChk = checkbox({
     label: '压缩后变大则跳过并保留原文件（推荐）',
     checked: state.skipIfLarger !== false,
@@ -499,6 +509,7 @@ export function viewVideos(container) {
       field('音频', audioSel.el, '默认 AAC 128 kbps；复制原音频在目标大小模式下不可用'),
       h('div', { class: 'field' }, keepStreamsChk.el, h('div', { class: 'field-hint' }, 'MP4 字幕将转为 mov_text，MKV 原样流拷贝')),
       h('div', { class: 'field' }, hdrToSdrChk.el, h('div', { class: 'field-hint' }, '仅当处理 10-bit HDR 素材且目标设备不支持 HDR 时开启')),
+      h('div', { class: 'field span-2' }, fullGpuChk.el, h('div', { class: 'field-hint' }, '仅使用 NVENC/QSV 编码且未开启 HDR→SDR/改帧率时生效，4K 转码几乎 0 CPU 占用；遇不支持片源自动回退软解')),
       h('div', { class: 'field span-2' }, skipLargerChk.el, h('div', { class: 'field-hint' }, '若编码产物不小于原视频，则自动丢弃产物保留原文件'))
     ),
     encoderNote
@@ -541,6 +552,7 @@ export function viewVideos(container) {
       audio: state.audio,
       keepStreams: !!state.keepStreams,
       hdrToSdr: !!state.hdrToSdr,
+      fullGpuPipeline: !!state.fullGpuPipeline,
       skipIfLarger: state.skipIfLarger !== false,
       outputMode: state.outputMode === 'folder' ? 'folder' : 'inplace',
       outputDir: String(state.outputDir || '').trim(),
