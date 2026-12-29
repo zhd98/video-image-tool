@@ -22,6 +22,21 @@ if (process.platform !== 'win32') {
 
 fs.mkdirSync(targetDir, { recursive: true });
 
+function find7z() {
+  const candidates = [
+    '7z.exe',
+    'C:\\Program Files\\7-Zip\\7z.exe',
+    'C:\\Program Files (x86)\\7-Zip\\7z.exe',
+  ];
+  for (const bin of candidates) {
+    const r = spawnSync(bin, ['i'], { encoding: 'utf8', windowsHide: true });
+    if (r.status === 0) return bin;
+  }
+  return null;
+}
+
+const SEVEN_ZIP = find7z();
+
 function ghHeaders() {
   const headers = {
     'User-Agent': 'ffmpeg-web-engine-downloader',
@@ -52,13 +67,52 @@ async function downloadFile(url, destPath) {
   await fsp.writeFile(destPath, buf);
 }
 
-function expandZip(zipPath, outDir) {
-  const esc = (s) => String(s).replace(/'/g, "''");
-  const ps = `Expand-Archive -Path '${esc(zipPath)}' -DestinationPath '${esc(outDir)}' -Force`;
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' });
-  if (r.status !== 0) {
-    throw new Error(`解压失败：${r.stderr || r.stdout}`);
+function resetDir(dir) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function expandArchive(archivePath, outDir) {
+  const errs = [];
+
+  // 1. 7-Zip (handles Deflate64 ZIPs like libjxl, standard ZIPs, and .7z)
+  if (SEVEN_ZIP) {
+    resetDir(outDir);
+    const z = spawnSync(SEVEN_ZIP, ['x', archivePath, `-o${outDir}`, '-y'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (z.status === 0 && fs.readdirSync(outDir).length > 0) return;
+    errs.push(`7z: ${String(z.stderr || z.stdout || z.status).slice(0, 200)}`);
   }
+
+  // 2. .NET ZipFile (fast, no PowerShell Archive module bugs)
+  if (/\.zip$/i.test(archivePath)) {
+    resetDir(outDir);
+    const esc = (s) => String(s).replace(/'/g, "''");
+    const ps = [
+      "$ErrorActionPreference = 'Stop'",
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `[System.IO.Compression.ZipFile]::ExtractToDirectory('${esc(archivePath)}', '${esc(outDir)}')`,
+    ].join('; ');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (r.status === 0 && fs.readdirSync(outDir).length > 0) return;
+    errs.push(`ZipFile: ${String(r.stderr || r.stdout || r.status).slice(0, 200)}`);
+  }
+
+  // 3. Windows built-in tar.exe
+  resetDir(outDir);
+  const t = spawnSync('tar.exe', ['-xf', archivePath, '-C', outDir], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (t.status === 0 && fs.readdirSync(outDir).length > 0) return;
+  errs.push(`tar: ${String(t.stderr || t.stdout || t.status).slice(0, 200)}`);
+
+  throw new Error(`解压失败（${errs.join(' | ')}）`);
 }
 
 async function findFilesRecursive(dir, namesLower) {
@@ -81,40 +135,38 @@ async function findFilesRecursive(dir, namesLower) {
   return found;
 }
 
-async function installZipTask({ label, resolveUrl, files }) {
+async function installArchiveTask({ label, resolveUrl, files }) {
   const lowerSet = new Set(files.map((f) => f.toLowerCase()));
   if (!force && files.every((f) => fs.existsSync(path.join(targetDir, f)))) {
     console.log(`[跳过] ${label} 已存在于 engines/win32/`);
     return { label, status: 'skipped', files };
   }
 
-  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ffw-dl-'));
+  const baseTmp = fs.realpathSync.native ? fs.realpathSync.native(os.tmpdir()) : os.tmpdir();
+  const tmpDir = await fsp.mkdtemp(path.join(baseTmp, 'ffw-dl-'));
   try {
     const info = await resolveUrl();
     console.log(`[下载] ${label} (${info.tag || info.name || info.url}) ...`);
-    const zipPath = path.join(tmpDir, 'archive.zip');
+    const ext = /\.7z$/i.test(info.name || info.url) ? '.7z' : '.zip';
+    const archivePath = path.join(tmpDir, `archive${ext}`);
     const extractDir = path.join(tmpDir, 'extract');
-    await downloadFile(info.url, zipPath);
-    expandZip(zipPath, extractDir);
+    await downloadFile(info.url, archivePath);
+    const zst = await fsp.stat(archivePath);
+    if (!zst || zst.size < 1024) {
+      throw new Error(`下载的文件异常过小（${zst ? zst.size : 0} bytes）`);
+    }
+    expandArchive(archivePath, extractDir);
 
     const found = await findFilesRecursive(extractDir, lowerSet);
     const copied = [];
     for (const name of files) {
       const src = found.get(name.toLowerCase());
       if (!src) {
-        console.warn(`[警告] ${label} 压缩包中未找到 ${name}`);
+        console.warn(`[提示] ${label} 压缩包中未包含 ${name}`);
         continue;
       }
       await fsp.copyFile(src, path.join(targetDir, name));
       copied.push(name);
-      // Copy companion DLLs if any exist next to the exe
-      const srcDir = path.dirname(src);
-      const siblings = await fsp.readdir(srcDir).catch(() => []);
-      for (const sib of siblings) {
-        if (sib.toLowerCase().endsWith('.dll')) {
-          await fsp.copyFile(path.join(srcDir, sib), path.join(targetDir, sib)).catch(() => {});
-        }
-      }
     }
     if (!copied.length) throw new Error(`${label} 未提取到任何目标可执行文件`);
     console.log(`[完成] ${label} -> ${copied.join(', ')}`);
@@ -131,9 +183,13 @@ const IMAGE_TASKS = [
     resolveUrl: () => fetchGithubAssetUrl('shssoichiro/oxipng', /x86_64-pc-windows-msvc\.zip$/i),
   },
   {
-    label: 'libjxl (cjpegli + cjxl)',
-    files: ['cjpegli.exe', 'cjxl.exe'],
-    resolveUrl: () => fetchGithubAssetUrl('libjxl/libjxl', /jxl-x64-windows-static\.zip$/i),
+    label: 'libjxl (cjxl + cjpegli)',
+    files: ['cjxl.exe', 'cjpegli.exe'],
+    resolveUrl: () =>
+      fetchGithubAssetUrl(
+        'libjxl/libjxl',
+        SEVEN_ZIP ? /jxl-x64-windows-static\.7z$/i : /jxl-x64-windows-static\.zip$/i
+      ),
   },
   {
     label: 'libavif (avifenc)',
@@ -173,9 +229,11 @@ const tasks = [...(wantImages ? IMAGE_TASKS : []), ...(wantFfmpeg ? FFMPEG_TASKS
 const results = [];
 let failed = 0;
 
+if (SEVEN_ZIP) console.log(`[信息] 已检测到 7-Zip: ${SEVEN_ZIP}`);
+
 for (const t of tasks) {
   try {
-    results.push(await installZipTask(t));
+    results.push(await installArchiveTask(t));
   } catch (err) {
     failed++;
     console.error(`[失败] ${t.label}: ${err.message || err}`);
