@@ -1,8 +1,9 @@
 import path from 'node:path';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { runProcess } from './proc.js';
-import { isWindows, isMac, statSafe, parallelMap } from './util.js';
+import { PROJECT_ROOT, isWindows, isMac, statSafe, parallelMap } from './util.js';
 
 export const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'avif', 'jxl', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff'];
 export const VIDEO_EXTS = ['mp4', 'mkv', 'mov', 'avi', 'webm', 'm4v', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', '3gp'];
@@ -245,41 +246,30 @@ export async function pickNativeFolder({ initial = '', title = '选择文件夹'
   }
 
   if (isWindows) {
-    const safeTitle = String(title || '选择文件夹').replace(/'/g, "''");
-    const safeInit = initDir.replace(/'/g, "''");
-    // Use genuine FolderBrowserDialog (folder-only picker, never shows "Open File / No items match")
-    const psScript = [
-      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-      'Add-Type -AssemblyName System.Windows.Forms',
-      '[System.Windows.Forms.Application]::EnableVisualStyles()',
-      '$owner = New-Object System.Windows.Forms.Form',
-      '$owner.TopMost = $true',
-      '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
-      '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
-      '$owner.Size = New-Object System.Drawing.Size(1, 1)',
-      '$owner.Opacity = 0',
-      '$owner.ShowInTaskbar = $false',
-      '$owner.Show()',
-      '$owner.Activate()',
-      '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
-      `$dlg.Description = '${safeTitle}'`,
-      '$dlg.ShowNewFolderButton = $true',
-      safeInit ? `$dlg.SelectedPath = '${safeInit}'` : '',
-      '$res = $dlg.ShowDialog($owner)',
-      '$owner.Close()',
-      '$owner.Dispose()',
-      'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }',
-    ]
-      .filter(Boolean)
-      .join('; ');
+    const scriptPath = path.join(PROJECT_ROOT, 'scripts', 'pick-folder.ps1');
+    let psScript = '';
+    try {
+      psScript = fs.readFileSync(scriptPath, 'utf8');
+    } catch {
+      return { ok: false, fallback: true, error: '未找到 scripts/pick-folder.ps1' };
+    }
 
-    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {
+    const r = await runProcess('powershell.exe', ['-NoProfile', '-STA', '-Command', '-'], {
       timeoutMs: 120000,
+      stdinText: psScript,
+      env: {
+        FFW_PICK_TITLE: String(title || '选择文件夹'),
+        FFW_PICK_INIT: initDir || '',
+      },
     });
     if (r.spawnError || (r.code !== 0 && !r.stdout.trim())) {
       return { ok: false, fallback: true, error: r.spawnError || r.stderr || '无法打开系统文件夹选择器' };
     }
-    const chosen = r.stdout.trim();
+    const chosen = r.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .pop();
     if (!chosen) return { ok: true, cancelled: true, path: null };
     return { ok: true, cancelled: false, path: path.resolve(chosen) };
   }

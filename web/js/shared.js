@@ -453,6 +453,22 @@ export function renderScanResult(container, data) {
   );
 
   const children = [line];
+  if (data.folder) {
+    const extNote =
+      Array.isArray(data.scanExts) && data.scanExts.length
+        ? ` · 扫描后缀：${data.scanExts.join(', ')}`
+        : '';
+    children.push(h('div', { class: 'note-line' }, `扫描目录：${data.folder}${extNote}`));
+  }
+  if (data.count === 0) {
+    children.push(
+      h(
+        'div',
+        { class: 'banner warn', style: 'margin:8px 0 0' },
+        '该目录下没有匹配的文件。请检查：1) 是否勾选了「源格式过滤」排除了目录中的格式；2) 是否需要勾选「包含子文件夹」；3) 「跳过小于 (KB)」是否设置过高。'
+      )
+    );
+  }
   if (data.backend && data.backend.desc) {
     children.push(h('div', { class: 'note-line' }, data.backend.desc));
   }
@@ -463,8 +479,8 @@ export function renderScanResult(container, data) {
     children.push(
       h(
         'details',
-        null,
-        h('summary', null, `查看匹配的文件（${data.files.length}${data.truncated ? '+' : ''}）`),
+        { open: true },
+        h('summary', null, `匹配的文件列表（${data.files.length}${data.truncated ? '+' : ''}）`),
         h(
           'ul',
           null,

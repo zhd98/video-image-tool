@@ -6,7 +6,7 @@ import { applyProcessPriority } from './performance.js';
  * so a job cancellation can terminate it.
  */
 export function runProcess(bin, args, opts = {}) {
-  const { cwd, job, onStdoutLine, onStderrLine, env, timeoutMs = 0, priority } = opts;
+  const { cwd, job, onStdoutLine, onStderrLine, env, timeoutMs = 0, priority, stdinText } = opts;
   return new Promise((resolve) => {
     let child;
     try {
@@ -14,8 +14,11 @@ export function runProcess(bin, args, opts = {}) {
         cwd,
         env: env ? { ...process.env, ...env } : process.env,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [stdinText != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
+      if (stdinText != null && child.stdin) {
+        child.stdin.end(String(stdinText), 'utf8');
+      }
     } catch (err) {
       resolve({
         code: -1,

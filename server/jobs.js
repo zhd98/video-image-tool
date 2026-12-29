@@ -1087,6 +1087,7 @@ export async function previewScan(body, config) {
       truncated: scan.count > 150,
       files: scan.files.slice(0, 150).map((f) => ({ relPath: f.relPath, absPath: f.absPath, size: f.size })),
       encoder: { id: norm.encoder.id, label: norm.encoder.label, desc: norm.encoder.desc },
+      scanExts: norm.scanExts,
       notes: norm.notes,
       encoders: enginesState.engines.ffmpeg.encoders || {},
     };
@@ -1123,6 +1124,7 @@ export async function previewScan(body, config) {
       truncated: scan.count > 150,
       files: scan.files.slice(0, 150).map((f) => ({ relPath: f.relPath, absPath: f.absPath, size: f.size })),
       encoder: { id: norm.fmtSpec.id, label: norm.fmtSpec.label },
+      scanExts: norm.scanExts,
       notes: [],
     };
   }
@@ -1157,6 +1159,7 @@ export async function previewScan(body, config) {
       diskFreeBytes,
       truncated: scan.count > 150,
       files: scan.files.slice(0, 150).map((f) => ({ relPath: f.relPath, absPath: f.absPath, size: f.size })),
+      scanExts: norm.scanExts,
       notes: norm.gsOk ? [] : ['未检测到 Ghostscript，已自动跳过 PDF，仅扫描 Office 文档（PPTX/DOCX/XLSX）'],
     };
   }

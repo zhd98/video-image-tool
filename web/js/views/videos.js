@@ -125,6 +125,10 @@ export function viewVideos(container) {
     title: '选择视频源文件夹',
     onInput: (v) => {
       state.folder = v;
+      if (v && Array.isArray(state.files) && state.files.length) {
+        state.files = [];
+        syncFilesHint();
+      }
       persist();
     },
   });
@@ -568,25 +572,38 @@ export function viewVideos(container) {
   async function doScan() {
     showError('');
     if (!ffOk) {
-      showError('未检测到 ffmpeg，请先到“引擎与设置”安装或指定路径');
+      const msg = '未检测到 ffmpeg，请先到“引擎与设置”安装或指定路径';
+      showError(msg);
+      clear(scanResult);
+      scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, msg));
+      toast(msg, 'error');
       return;
     }
-    if (!String(state.folder || '').trim()) {
-      showError('请先选择源文件夹');
+    state.folder = String(folderInput.input.value || state.folder || '').trim();
+    if (!state.folder) {
+      const msg = '请先选择源文件夹';
+      showError(msg);
+      clear(scanResult);
+      scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, msg));
+      toast(msg, 'error');
       return;
     }
     rememberFolder(state.folder);
+    persist();
     await withBusy(scanBtn, async () => {
       try {
         const data = await post('/api/scan', {
           kind: 'video',
-          folder: state.folder.trim(),
+          folder: state.folder,
           options: collectOptions(),
         });
         renderScanResult(scanResult, data);
       } catch (err) {
+        const msg = err.message || String(err);
         clear(scanResult);
-        showError(err.message || String(err));
+        scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, `扫描失败：${msg}`));
+        showError(msg);
+        toast(msg, 'error');
       }
     });
   }

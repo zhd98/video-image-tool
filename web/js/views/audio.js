@@ -159,18 +159,27 @@ export function viewAudio(container) {
   const scanBtn = h('button', { type: 'button', class: 'btn btn-ghost', disabled: !ffOk }, '扫描文件夹');
   scanBtn.addEventListener('click', async () => {
     showError('');
-    if (!String(state.folder || '').trim()) {
-      showError('请先选择源文件夹');
+    state.folder = String(folderInput.input.value || state.folder || '').trim();
+    if (!state.folder) {
+      const msg = '请先选择源文件夹';
+      showError(msg);
+      clear(scanResult);
+      scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, msg));
+      toast(msg, 'error');
       return;
     }
     rememberFolder(state.folder);
+    persist();
     await withBusy(scanBtn, async () => {
       try {
-        const data = await post('/api/scan', { kind: 'audio', folder: state.folder.trim(), options: collectOptions() });
+        const data = await post('/api/scan', { kind: 'audio', folder: state.folder, options: collectOptions() });
         renderScanResult(scanResult, data);
       } catch (err) {
+        const msg = err.message || String(err);
         clear(scanResult);
-        showError(err.message || String(err));
+        scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, `扫描失败：${msg}`));
+        showError(msg);
+        toast(msg, 'error');
       }
     });
   });

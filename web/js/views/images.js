@@ -96,6 +96,10 @@ export function viewImages(container) {
     title: '选择图片源文件夹',
     onInput: (v) => {
       state.folder = v;
+      if (v && Array.isArray(state.files) && state.files.length) {
+        state.files = [];
+        syncFilesHint();
+      }
       persist();
     },
   });
@@ -630,24 +634,33 @@ export function viewImages(container) {
 
   async function doScan() {
     showError('');
-    if (!String(state.folder || '').trim()) {
-      showError('请先选择源文件夹');
+    state.folder = String(folderInput.input.value || state.folder || '').trim();
+    if (!state.folder) {
+      const msg = '请先选择源文件夹';
+      showError(msg);
+      clear(scanResult);
+      scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, msg));
+      toast(msg, 'error');
       return;
     }
     rememberFolder(state.folder);
+    persist();
     await withBusy(scanBtn, async () => {
       try {
         const data = await post('/api/scan', {
           kind: 'image',
-          folder: state.folder.trim(),
+          folder: state.folder,
           options: collectOptions(),
         });
         lastScanFiles = Array.isArray(data.files) ? data.files : [];
         renderScanResult(scanResult, data);
       } catch (err) {
+        const msg = err.message || String(err);
         clear(scanResult);
+        scanResult.append(h('div', { class: 'banner error', style: 'margin-top:10px' }, `扫描失败：${msg}`));
         lastScanFiles = [];
-        showError(err.message || String(err));
+        showError(msg);
+        toast(msg, 'error');
       }
     });
   }

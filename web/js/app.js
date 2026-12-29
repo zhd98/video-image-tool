@@ -230,6 +230,33 @@ function renderTopbarControls() {
     );
   }
 
+  const refreshBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'font-picker-btn',
+      title: '强制清缓存并刷新页面（更新前端界面与后端状态，无需关掉重开窗口）',
+      onClick: async () => {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = '刷新中…';
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.update().catch(() => {})));
+          }
+        } catch {
+          /* ignore */
+        }
+        location.reload();
+      },
+    },
+    '↻ 刷新'
+  );
+
   fontBtnEl = h(
     'button',
     {
@@ -241,7 +268,7 @@ function renderTopbarControls() {
   );
   updateFontBtnLabel();
 
-  controlsEl.append(fontBtnEl, themeSeg);
+  controlsEl.append(refreshBtn, fontBtnEl, themeSeg);
 }
 
 const TITLES = {
