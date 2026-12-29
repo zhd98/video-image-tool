@@ -11,6 +11,8 @@
     "start": "node server/index.js",
     "icons": "node scripts/make-icons.js",
     "shortcut": "node scripts/create-shortcut.js",
+    "download:images": "node scripts/download-engines.js --images",
+    "download:all": "node scripts/download-engines.js --all",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {

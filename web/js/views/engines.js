@@ -281,11 +281,64 @@ export function viewEngines(container) {
       cards.push(h('div', { class: `engine-card ${eng.available ? 'on' : ''}` }, ...cardChildren));
     }
 
+    const dlImagesBtn =
+      status.platform === 'win32'
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-ghost btn-sm',
+              onClick: async () => {
+                await withBusy(dlImagesBtn, async () => {
+                  try {
+                    const r = await post('/api/engines/download', { scope: 'images' });
+                    if (r.status) setStatus({ ...status, ...r.status });
+                    toast('图片特种引擎下载并识别完成', 'ok');
+                    render();
+                  } catch (err) {
+                    toast(err.message || '下载失败（请检查网络连接 GitHub）', 'error');
+                  }
+                });
+              },
+            },
+            '一键拉取图片特种引擎'
+          )
+        : null;
+
+    const dlAllBtn =
+      status.platform === 'win32'
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-ghost btn-sm',
+              onClick: async () => {
+                await withBusy(dlAllBtn, async () => {
+                  try {
+                    const r = await post('/api/engines/download', { scope: 'all' });
+                    if (r.status) setStatus({ ...status, ...r.status });
+                    toast('全部引擎（含 ffmpeg）下载并识别完成', 'ok');
+                    render();
+                  } catch (err) {
+                    toast(err.message || '下载失败（请检查网络连接 GitHub）', 'error');
+                  }
+                });
+              },
+            },
+            '一键拉取全部（含 ffmpeg）'
+          )
+        : null;
+
     const enginesCard = h(
       'section',
       { class: 'card' },
-      h('div', { class: 'card-title' }, h('h2', null, '引擎状态与路径指定')),
-      h('div', { class: 'card-desc' }, '外部引擎解耦安装：可放入 engines 目录、系统 PATH，或在这里手动指定（支持可执行文件本身或其所在文件夹）。'),
+      h(
+        'div',
+        { class: 'card-title' },
+        h('h2', null, '引擎状态与路径指定'),
+        dlImagesBtn ? h('div', { class: 'btn-row' }, dlImagesBtn, dlAllBtn) : null
+      ),
+      h('div', { class: 'card-desc' }, '外部引擎解耦安装：可点击上方按钮一键下载到 engines/win32/，也可手动下载放入 engines 目录、系统 PATH，或在下方指定路径。'),
       h('div', { class: 'engine-grid' }, ...cards)
     );
 

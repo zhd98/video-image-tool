@@ -493,6 +493,20 @@ async function handleApi(req, res, url) {
       return;
     }
 
+    if (pathname === '/api/engines/download') {
+      const scope = body && body.scope === 'all' ? '--all' : body && body.scope === 'ffmpeg' ? '--ffmpeg' : '--images';
+      const r = await runProcess(process.execPath, [path.join(PROJECT_ROOT, 'scripts', 'download-engines.js'), scope], {
+        timeoutMs: 300000,
+      });
+      await detectEngines(config);
+      if (r.code !== 0) {
+        sendJson(res, 500, { error: r.stderr || r.stdout || '自动下载引擎失败', status: await statusPayload() });
+        return;
+      }
+      sendJson(res, 200, { ok: true, log: r.stdout, status: await statusPayload() });
+      return;
+    }
+
     if (pathname === '/api/shortcut') {
       const r = await runProcess(process.execPath, [path.join(PROJECT_ROOT, 'scripts', 'create-shortcut.js')]);
       if (r.code !== 0) {
@@ -677,6 +691,10 @@ async function main() {
   await ensureDir(LOG_DIR);
   await ensureDir(DEFAULT_RECYCLE_DIR);
   await ensureDir(path.join(PROJECT_ROOT, 'engines', process.platform));
+
+  if (isWindows && !fs.existsSync(path.join(PROJECT_ROOT, 'FFmpeg 管理台.lnk'))) {
+    runProcess(process.execPath, [path.join(PROJECT_ROOT, 'scripts', 'create-shortcut.js')]).catch(() => {});
+  }
 
   config = await loadConfig();
   jobs.setJobsConfig(config);

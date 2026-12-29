@@ -1,0 +1,116 @@
+name: Build Windows Portable Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签名（如 v1.1.0；留空则发布到 portable-latest）'
+        required: false
+        default: 'portable-latest'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install production dependencies (sharp)
+        run: npm ci --omit=dev
+
+      - name: Run unit tests
+        run: node --test tests/core.test.js
+
+      - name: Generate PWA and ICO icons
+        run: node scripts/make-icons.js
+
+      - name: Bundle portable node.exe
+        run: |
+          New-Item -ItemType Directory -Force -Path "runtime" | Out-Null
+          $nodeExe = (Get-Command node).Source
+          Copy-Item -Path $nodeExe -Destination "runtime\node.exe" -Force
+          Get-Item "runtime\node.exe" | Select-Object Name, Length
+
+      - name: Download specialty image engines (oxipng, cjpegli, cjxl, avifenc, cwebp, pngquant)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/download-engines.js --images
+          Get-ChildItem "engines\win32" | Select-Object Name, Length
+
+      - name: Package Lite Portable ZIP (all image engines + portable Node)
+        run: |
+          $stage = "dist\ffmpeg-web"
+          if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($item in @("server", "web", "scripts", "runtime", "node_modules", "engines")) {
+            Copy-Item -Path $item -Destination (Join-Path $stage $item) -Recurse -Force
+          }
+          foreach ($file in @("package.json", "start.bat", "start-app.vbs", "start.sh", "README.md")) {
+            if (Test-Path $file) { Copy-Item -Path $file -Destination $stage -Force }
+          }
+          Compress-Archive -Path $stage -DestinationPath "dist\ffmpeg-web-win64-lite.zip" -CompressionLevel Optimal
+          Get-Item "dist\ffmpeg-web-win64-lite.zip" | Select-Object Name, Length
+
+      - name: Download FFmpeg + ffprobe (BtbN GPL)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/download-engines.js --ffmpeg
+          Copy-Item -Path "engines\win32\*" -Destination "dist\ffmpeg-web\engines\win32\" -Force
+          Get-ChildItem "dist\ffmpeg-web\engines\win32" | Select-Object Name, Length
+
+      - name: Package Full Portable ZIP (FFmpeg + all image engines + portable Node)
+        run: |
+          Compress-Archive -Path "dist\ffmpeg-web" -DestinationPath "dist\ffmpeg-web-win64-full.zip" -CompressionLevel Optimal
+          Get-Item "dist\ffmpeg-web-win64-full.zip" | Select-Object Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-web-win64-portable
+          path: |
+            dist/ffmpeg-web-win64-lite.zip
+            dist/ffmpeg-web-win64-full.zip
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ("${{ inputs.release_tag }}".Trim()) {
+            $tag = "${{ inputs.release_tag }}".Trim()
+          } else {
+            $tag = "portable-latest"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "FFmpeg 管理台 Windows 绿色便携版 (${{ steps.meta.outputs.tag }})"
+          body: |
+            ### 开箱即用说明（Windows x64，绿色免安装）
+
+            - **`ffmpeg-web-win64-full.zip`（推荐，全能版）**：内置便携 `node.exe`、`sharp`、全部图片特种后端（`cjpegli` / `cjxl` / `avifenc` / `oxipng` / `cwebp` / `pngquant`）以及 `ffmpeg` + `ffprobe`。**新电脑零依赖，解压后直接双击 `start.bat`**（会自动在目录内生成带图标的 `FFmpeg 管理台.lnk` 并打开独立 PWA 窗口）。
+            - **`ffmpeg-web-win64-lite.zip`（轻量图片版）**：内置便携 `node.exe`、`sharp` 及全部图片特种后端，不含大体积 `ffmpeg`，适合纯图片压缩或系统已装 `ffmpeg` 的电脑。
+          files: |
+            dist/ffmpeg-web-win64-full.zip
+            dist/ffmpeg-web-win64-lite.zip

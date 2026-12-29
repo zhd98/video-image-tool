@@ -6,18 +6,30 @@
 
 ## 快速开始
 
-1. 安装 Node.js（>= 18，推荐 20/22/24）。
+### 方式一：新电脑绿色免安装版（推荐，直接从 GitHub Releases 下载 ZIP）
+1. 在 GitHub 仓库的 **Releases** 页面下载：
+   - **`ffmpeg-web-win64-full.zip`（全能版）**：自带便携 `node.exe`、`sharp`、全部图片特种后端（`cjpegli` / `cjxl` / `avifenc` / `oxipng` / `cwebp` / `pngquant`）以及 `ffmpeg` + `ffprobe`，**无需装 Node.js 或任何依赖**。
+   - **`ffmpeg-web-win64-lite.zip`（轻量图片版）**：自带便携 `node.exe`、`sharp` 和全部图片特种后端（不含 `ffmpeg`）。
+2. 解压到任意文件夹，双击 `start.bat`：
+   - 首次运行会自动按当前路径在项目目录内生成带图标的 **`FFmpeg 管理台.lnk`**，静默启动后端并打开独立 PWA 窗口；
+   - 以后直接双击目录内的 **`FFmpeg 管理台.lnk`** 即可；叉掉窗口后自动停止后端。
+
+### 方式二：源码运行（`git clone`）
+1. 安装 Node.js（>= 18，推荐 20/22）。
 2. 在本目录执行：
 
    ```bash
    npm install
-   npm start
+   # 可选（Windows）：一键从官方下载全部图片特种后端到 engines/win32/
+   npm run download:images
+   # 或连同 ffmpeg + ffprobe 一起下载：
+   npm run download:all
    ```
 
-   - Windows 也可以双击 `start.bat`；macOS / Linux 可运行 `sh start.sh`。
+   - Windows 双击 `start.bat`（会自动生成项目内 `FFmpeg 管理台.lnk` 图标并打开 PWA 窗口）；
+   - macOS / Linux 可运行 `sh start.sh` 或 `npm start`。
    - 默认地址：<http://127.0.0.1:4780>（可用环境变量 `PORT` 或 `config/engines.json` 的 `port` 修改）。
-3. 浏览器打开地址即可使用。Chrome / Edge 地址栏会出现“安装应用”按钮，可安装为 PWA（localhost 属于安全上下文，支持安装与 Service Worker）。
-4. 首次运行会自动创建 `config/engines.json`、`data/`、`engines/<平台>/` 等目录。
+3. 也可在 GitHub 仓库的 **Actions → Build Windows Portable Release → Run workflow** 手动一键打包最新绿色版 ZIP 发布到 Releases（或推送 `v*` 标签自动触发）。
 
 > PWA 离线壳只缓存界面静态资源；压缩等所有操作都需要本地 Node 服务运行。
 
