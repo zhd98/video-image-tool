@@ -150,7 +150,7 @@ async function statusPayload() {
   return {
     ok: true,
     app: 'ffmpeg-web',
-    version: '1.1.0',
+    version: '1.1.1',
     platform: state.platform,
     arch: state.arch,
     node: state.node,
